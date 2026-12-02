@@ -47,6 +47,55 @@ class EmergencyTest(unittest.TestCase):
         self.assertLessEqual(int(reply["Session-Timeout"]), 300)
         self.assertGreater(int(reply["Session-Timeout"]), 0)
 
+    def test_unused_pass_does_not_bypass_reject(self):
+        """Zero quota rejects even when the daily allowance is untouched."""
+        self.exhaust()
+        sub = db.get_subscriber(self.conn, "ali")
+        self.assertEqual(sub["emergency_count_today"], 0)
+        self.assertLess(sub["emergency_count_today"], int(self.cfg.emergency_daily_limit))
+        self.assertIn(("Auth-Type", "Reject"), self.view_rows())
+
+    def test_expired_or_disabled_pass_still_rejects(self):
+        self.exhaust()
+        self.assertTrue(emergency.grant(self.conn, "ali", self.cfg)[0])
+        self.assertNotIn(("Auth-Type", "Reject"), self.view_rows())
+        # Expired: RADIUS must fall back to Reject.
+        self.conn.execute(
+            "UPDATE subscribers SET emergency_until = 1 WHERE username = 'ali'")
+        self.assertIn(("Auth-Type", "Reject"), self.view_rows())
+        # Disabled accounts never use a pass, even a fresh one.
+        self.conn.execute(
+            "UPDATE subscribers SET enabled = 0, emergency_until = unixepoch() + 300, "
+            "emergency_limit_used_bytes = used_bytes + ? WHERE username = 'ali'",
+            (25 * 1024**2,))
+        self.assertIn(("Auth-Type", "Reject"), self.view_rows())
+
+    def test_total_limit_is_never_zero_on_accept(self):
+        # At zero quota the request is rejected; the reply value is defensive
+        # only, but it must not be the "unlimited" value 0.
+        self.exhaust()
+        self.assertIn(("Auth-Type", "Reject"), self.view_rows())
+        reply = dict(self.view_rows("v_radius_reply"))
+        self.assertNotEqual(reply["Mikrotik-Total-Limit"], "0")
+        self.assertEqual(reply["Mikrotik-Total-Limit-Gigawords"], "0")
+
+        # One byte left is still an accept, and it carries exactly 1 byte.
+        self.conn.execute(
+            "UPDATE subscribers SET used_bytes = base_quota_bytes - 1 "
+            "WHERE username = 'ali'")
+        reply = dict(self.view_rows("v_radius_reply"))
+        self.assertEqual(reply["Mikrotik-Total-Limit"], "1")
+
+        # An active pass reports strictly the pass remainder, never 0.
+        self.exhaust()
+        self.assertTrue(emergency.grant(self.conn, "ali", self.cfg)[0])
+        sub = db.get_subscriber(self.conn, "ali")
+        reply = dict(self.view_rows("v_radius_reply"))
+        remaining = (int(reply["Mikrotik-Total-Limit"]) +
+                     int(reply["Mikrotik-Total-Limit-Gigawords"]) * 2**32)
+        self.assertGreater(remaining, 0)
+        self.assertEqual(remaining, sub["emergency_limit_used_bytes"] - sub["used_bytes"])
+
     def test_daily_limit_resets_per_jalali_day(self):
         self.exhaust()
         self.assertTrue(emergency.grant(self.conn, "ali", self.cfg)[0])

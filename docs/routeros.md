@@ -80,7 +80,7 @@ instead of a physical port.
 add name=miniradius-hs \
     hotspot-address=10.5.50.1 \
     dns-name=portal.local \
-    login-by=http-chap,http-pap \
+    login-by=cookie,http-chap \
     use-radius=yes \
     radius-accounting=yes \
     radius-interim-update=5m \
@@ -92,7 +92,7 @@ Why these values:
 
 | Setting | Why |
 | --- | --- |
-| `login-by=http-chap,http-pap` | The portal's `radcheck` stores `Cleartext-Password`, so CHAP-MD5 works. PAP is kept for clients that cannot do CHAP. |
+| `login-by=cookie,http-chap` | The portal's `radcheck` stores `Cleartext-Password`, so CHAP-MD5 works; `cookie` lets an already-authenticated client skip the login page. Plain `http-pap` is dropped: it puts the password in an HTTP form post and adds nothing CHAP does not already cover. |
 | `use-radius=yes` | Authentication and reply attributes come from miniRadius. |
 | `radius-accounting=yes` | Start/interim/stop reach the `radacct` table and drive quota usage. |
 | `radius-interim-update=5m` | A good compromise: usage is at most 5 minutes stale, and SQLite sees ~12 writes per hour per online user. `received` (NAS default) is also fine. |
@@ -130,11 +130,15 @@ the usual culprits when clients get no address).
 | `Mikrotik-Total-Limit-Gigawords` | remaining bytes, high 32 bits | Makes limits above 4 GiB exact. |
 | `Port-Limit` | `user_groups.shared_users` | Maximum simultaneous sessions for the account. |
 | `Session-Timeout` | active Emergency Pass | Present only while a pass is running; `<= 300` seconds. |
-| `Auth-Type := Reject` | user disabled or fully exhausted | Access-Reject before the password is checked. A user at zero quota with an unexpired Emergency Pass, or with an unused pass left today, is still accepted by RADIUS; the portal decides whether to grant the pass. |
+| `Auth-Type := Reject` | user disabled, or fully exhausted with no live pass | Access-Reject before the password is checked. A zero-quota user is **not** accepted just because an unused pass remains for today; they must open the portal (allowed through the Walled Garden) and activate it first. |
 
-At exactly zero quota there is **no residual speed**: the reply either carries a
-`Mikrotik-Total-Limit` of `0` with a 1M/1M rate for an active Emergency Pass, or
-`Auth-Type := Reject` when no pass is allowed.
+At exactly zero quota there is **no residual speed**. The check view rejects the
+request unless an Emergency Pass is currently live *and* has bytes left; then the
+reply carries `Mikrotik-Rate-Limit = 1M/1M` and a strictly positive
+`Mikrotik-Total-Limit` equal to `emergency_limit_used_bytes - used_bytes` (plus
+`Session-Timeout`). `Mikrotik-Total-Limit = 0` is never sent on an
+Access-Accept, because RouterOS treats 0 as "unlimited"; the app clamps the
+normal-quota reply to at least 1 byte to close the race between the two queries.
 
 `Mikrotik-Total-Limit` is a **remaining** quota, not a total: the app subtracts
 `used_bytes` on every Access-Accept, so a new session starts with what is left.
@@ -201,23 +205,33 @@ The router needs:
 3. **Container → router**: UDP 3799 for CoA.
 4. **Guests → DNS/DHCP** before login (the hotspot handles it).
 
-Example input rules (adjust the interface and addresses):
+Example rules (adjust addresses to your layout):
 
 ```routeros
 /ip firewall filter
-add chain=input action=accept protocol=udp dst-port=1812,1813 \
-    src-address=192.168.88.2 comment="miniRadius RADIUS"
-add chain=input action=accept protocol=udp dst-port=3799 \
-    src-address=192.168.88.2 comment="miniRadius CoA replies"
+# RADIUS requests leave the router, so this is the output chain. RouterOS does
+# not filter output by default; add this only if you drop output traffic.
+add chain=output action=accept protocol=udp \
+    dst-address=192.168.88.2 dst-port=1812,1813 \
+    comment="miniRadius: RADIUS to the container"
+
+# CoA Disconnect-Requests arrive from the container, so this is input.
+add chain=input action=accept protocol=udp \
+    src-address=192.168.88.2 dst-port=3799 \
+    comment="miniRadius: CoA from the container"
 ```
 
-If miniRadius runs on a host in the guest subnet, also allow the container to
-reach the router's 3799:
-
-```routeros
-add chain=input action=accept protocol=udp dst-port=3799 \
-    src-address=192.168.88.2 comment="miniRadius CoA"
-```
+- Do **not** open `dst-port=1812,1813` in `chain=input` on the router: the
+  router is the RADIUS client and never listens on those ports. An input accept
+  for them only exposes the ports for no reason.
+- UDP 3799 is the one listener: the container is the CoA client and the router
+  is the server. The same rule covers both "container on the LAN" and "container
+  in the guest subnet"; the earlier duplicate is gone.
+- If you filter `chain=input`, keep `connection-state=established,related` (or
+  equivalent) so RADIUS replies that are tracked return normally.
+- Guests need DNS/DHCP before login; the hotspot handles that and the walled
+  garden must allow only the targeted DNS rule described in
+  [walled-garden.md §3](walled-garden.md#3-dns).
 
 Do **not** expose 1812/1813 to the internet. On the Docker host, publish them
 on the LAN address only:

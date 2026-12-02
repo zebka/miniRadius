@@ -3,39 +3,59 @@
 `miniRadius` deliberately avoids depending on Shaparak/bank CDN hostnames.
 Those domains change, differ by PSP and merchant, and are easy to get wrong.
 Instead the RouterOS HotSpot Walled Garden allows **only the Student Portal
-hostname** (`PUBLIC_BASE_URL`). A student whose quota is exhausted gets a full
-cutoff, then either pays from a phone using mobile data, or grants themselves a
-short, tightly limited pass that reaches only the portal to complete payment.
+address** (`PUBLIC_BASE_URL`). A student whose quota is exhausted gets a full
+cutoff, then either pays from a phone using mobile data, or activates a short,
+tightly limited pass that reconnects the hotspot for 5 minutes / 25 MB so the
+PSP page can be opened directly from the same device.
 
 ## 1. The minimum: the portal itself
 
+Three things are needed: guests must resolve the portal name, that name must
+point at the machine serving TLS, and TCP 443 to that address must pass through
+the garden **before** login. In the examples `<PROXY_LAN_IP>` is the LAN address
+of the reverse proxy/portal (`192.168.88.2` in [routeros.md](routeros.md)).
+
 ```routeros
-/ip hotspot walled-garden
-add action=accept dst-host=net.example.ir comment="miniRadius student portal"
-add action=accept dst-host=net.example.ir dst-port=53 protocol=udp comment="portal DNS"
-add action=accept dst-host=net.example.ir dst-port=443 protocol=tcp comment="portal HTTPS"
+/ip dns static
+add name=portal.example.ir address=192.168.88.2 comment="miniRadius portal"
+
+/ip hotspot walled-garden ip
+add action=accept dst-address=192.168.88.2 protocol=tcp dst-port=443 \
+    comment="miniRadius portal HTTPS"
 ```
 
-If the portal has a TLS proxy on the same hostname, allow that hostname only.
-Do **not** add `*.zarinpal.com`, `*.shaparak.ir` or bank domains: the payment
-request is made by the Python backend inside the container (which has normal
-egress), not by the guest browser.
+- Use `/ip hotspot walled-garden ip` with `dst-address` + `dst-port` for HTTPS.
+  The plain `/ip hotspot walled-garden` `dst-host=` matcher reads the HTTP Host
+  header (port 80) and cannot see the hostname inside a TLS handshake, so a
+  `dst-host` rule alone does not open the HTTPS portal.
+- Never add `action=accept` without a destination and port. A bare accept entry
+  matches every packet and turns the garden into "allow everything", silently
+  disabling hotspot authentication for all traffic.
+- If the proxy redirects port 80 to 443, the hotspot's own HTTP redirect still
+  sends the unauthenticated client to the login page; the portal itself is then
+  reached over 443.
 
-The guest browser only needs to reach the portal to:
-- log in and see its remaining quota,
-- request the Emergency Payment Pass,
-- enter the PSP page **after** the pass is active (from mobile data, or, if the
-  browser can still reach the PSP through the portal's reverse proxy, via that
-  hostname). If the PSP domain is not reachable from Wi-Fi, the student uses
-  mobile data for the actual payment — the pass exists so they can get back to
-  the portal and confirm/redeem without waiting for full quota.
+The portal is deliberately the only destination in the garden. The payment
+request is made by the Python backend inside the container (normal egress), not
+by the guest browser, so no PSP/bank/Shaparak domain belongs here.
+
+The guest browser uses the garden to log in, see the remaining quota, and press
+**«دریافت دسترسی موقت پرداخت»**. Once the 5-minute / 25 MB pass is active the
+student logs into the hotspot (the same username/password is accepted because
+the pass is live) and has **full temporary internet** for that budget — which is
+what lets Chrome/Safari open ZarinPal/Shaparak directly and the bank's redirect
+come back to the portal. Nothing is proxied through the portal during payment;
+the pass is a real, rate-limited hotspot session, not a special route.
 
 ## 2. Hard cutoff and the Emergency Payment Pass
 
-When `used_bytes >= base_quota_bytes + extra_quota_bytes`, the
-`v_radius_check` view returns `Auth-Type := Reject`: there is **no** residual
-0.5 Mbps access. Also, the 30 s background worker sends a CoA
-`Disconnect-Request` for any open session that is over quota or disabled.
+When `used_bytes >= base_quota_bytes + extra_quota_bytes` and no Emergency Pass
+is live, the `v_radius_check` view returns `Auth-Type := Reject`: there is
+**no** residual 0.5 Mbps access. Having an unused pass left for today does
+**not** by itself allow hotspot login — the student reaches the portal through
+the garden, presses the button, and only then does RADIUS accept the session.
+The 30 s background worker also sends a CoA `Disconnect-Request` for any open
+session that is over quota or disabled.
 
 The student portal shows a button when `remaining_bytes <= 0` and the account
 is enabled:
@@ -69,17 +89,26 @@ initial defaults.
 
 ## 3. DNS
 
-Allow DNS for guests, but do not rely on resolving PSP hostnames through the
-garden:
+Before login the guest only needs to resolve the portal hostname, and the usual
+resolver is the router's DNS proxy. Allow UDP/53 **to the router only**:
 
 ```routeros
+/ip dns
+set allow-remote-requests=yes
+
 /ip hotspot walled-garden ip
-add action=accept comment="DNS to resolver"
+add action=accept dst-address=10.5.50.1 protocol=udp dst-port=53 \
+    comment="DNS to the hotspot router only"
 ```
 
-Use a resolver you control, or the router's own DNS proxy
-(`/ip dns` with `allow-remote-requests=yes`). Keep a short TTL for the portal
-hostname so certificate renewals and IP changes propagate quickly.
+`10.5.50.1` is the hotspot gateway from [routeros.md](routeros.md); replace it
+with the address your guests actually use as DNS. The `dst-address` and
+`dst-port` are not optional: without them the rule accepts DNS to *any* resolver
+— and if the port/address are missing too, it accepts everything and bypasses
+hotspot authentication entirely.
+
+The `/ip dns static` entry from §1 answers `portal.example.ir` with the proxy's
+LAN address locally. Keep its TTL short if that address can change.
 
 ## 4. Discovery procedure
 
@@ -136,8 +165,9 @@ container to the router's hotspot interface. Do not expose them publicly.
 
 ## 7. Common mistakes
 
-- Adding bank/Shaparak domains to the garden instead of using mobile data for
-  the PSP step.
+- Adding bank/PSP domains to the garden. The Emergency Pass already grants
+  full, rate-limited internet long enough to finish payment, so the garden can
+  stay portal-only; every extra domain weakens it.
 - Leaving a residual low-speed profile active after quota exhaustion — the
   policy is a full cutoff.
 - Letting clients spoof `X-Forwarded-For`: only the reverse proxy's address may

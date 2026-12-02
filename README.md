@@ -276,7 +276,7 @@ one.
 
 ## Tests
 
-Unit tests use only the standard library and a temporary database (93 tests at
+Unit tests use only the standard library and a temporary database (96 tests at
 the time of writing, about 3 seconds):
 
 ```bash

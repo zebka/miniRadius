@@ -388,7 +388,11 @@ WITH limits AS (
                      AND s.emergency_until > CAST(unixepoch() AS INTEGER)
                      AND s.used_bytes < s.emergency_limit_used_bytes
                 THEN MAX(0, s.emergency_limit_used_bytes - s.used_bytes)
-                ELSE MAX(0, s.base_quota_bytes + s.extra_quota_bytes - s.used_bytes)
+                -- RouterOS treats Mikrotik-Total-Limit=0 as unlimited. The
+                -- check view already rejects a user with no quota and no live
+                -- pass, but an accounting write can land between the two
+                -- queries; clamp to 1 byte so an Access-Accept never carries 0.
+                ELSE MAX(1, s.base_quota_bytes + s.extra_quota_bytes - s.used_bytes)
            END AS remaining,
            CASE WHEN s.enabled = 1
                      AND s.emergency_until > CAST(unixepoch() AS INTEGER)
