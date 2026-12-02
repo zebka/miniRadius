@@ -54,12 +54,18 @@ docker compose up -d --build
 docker compose logs -f miniradius
 ```
 
-The first boot does four things:
+The first boot does five things:
 
 1. creates `/data/radius.db` and the schema (idempotent),
-2. renders the FreeRADIUS secret/database path into `/etc/raddb`,
+2. renders the FreeRADIUS secret/database path and `RADIUS_REQUIRE_MA` into
+   `/etc/raddb`,
 3. creates the first admin (if there is none),
-4. starts `radiusd` and the portal as the unprivileged `radius` user.
+4. starts `radiusd` and the portal as the unprivileged `radius` user,
+5. starts the enforcement thread inside the portal (`WORKER_INTERVAL`, 30–60 s).
+
+`tini` is PID 1. On `docker stop` it forwards SIGTERM, the entrypoint stops both
+daemons, asks the worker to finish, and escalates to SIGKILL after 5 seconds, so
+the SQLite WAL gets a chance to checkpoint.
 
 If `ADMIN_BOOTSTRAP_PASSWORD` is empty, look for this block **once**:
 
@@ -160,7 +166,13 @@ and proxy to `127.0.0.1:8080`. Then:
 
 The app writes an online SQLite backup every `BACKUP_INTERVAL` seconds (default
 24 h) to `/data/backups/radius-YYYYMMDD-HHMMSS.db` and keeps the last 14. It
-uses SQLite's backup API, so FreeRADIUS keeps working during the copy.
+uses `VACUUM INTO`, so FreeRADIUS keeps working during the copy and the file is
+a complete, defragmented database. Each run is recorded in the `backups` table.
+
+Because a backup contains cleartext Hotspot passwords, **downloading one from
+the admin panel requires re-entering the admin password**. The app issues a
+single-use token for `ADMIN_REAUTH_TTL` seconds (default 300), bound to the
+admin session, and writes an audit entry for the download.
 
 Manual backup / verify:
 
@@ -178,9 +190,11 @@ docker run --rm -v miniradius_radius-data:/data -v "$PWD":/out alpine \
 
 Restore:
 
-- **Admin UI**: `/admin/backup` → upload a `.db` → the app validates the SQLite
-  header and required tables, then replaces the live content through the backup
-  API. No restart is needed.
+- **Admin UI**: `/admin/backup` → upload a `.db` → the app writes it to a
+  temporary file, verifies the SQLite header, runs `PRAGMA integrity_check`,
+  checks the schema version and required tables, takes an automatic
+  pre-restore backup, then copies the tables in foreign-key order and
+  checkpoints WAL. A rejected file changes nothing.
 - **CLI** (container stopped is safest):
 
   ```bash
@@ -217,8 +231,10 @@ docker compose up -d
 | Container health | `docker compose ps` (`healthy`) |
 | App/RADIUS logs | `docker compose logs -f miniradius` |
 | RADIUS accepts/rejects | `radpostauth` table, admin audit page |
-| Kicks | log lines `kick <user> session=... ok=...` |
-| Queue depth | `select count(*) from kicks where done=0` |
+| Worker heartbeat | `select * from worker_status` (updated every `WORKER_INTERVAL`) |
+| Kicks | log lines `kick <user> session=... ok=...`; states in `kicks` |
+| Queue depth | `select state, count(*) from kicks group by state` |
+| Emergency passes | admin → Users, `emergency_passes` history, audit log |
 | Disk | `/data` volume; WAL can grow during heavy accounting |
 
 RADIUS writes are small but frequent. With `radius-interim-update=5m`, one
@@ -244,7 +260,9 @@ verbose.
 | "already verified" on every callback | Expected for replays | The first callback credits; later ones must not. |
 | Kick log `ok=False` | `MIKROTIK_IP` wrong, 3799 blocked, or source address does not match `/radius` | Test with `radclient`, check `/radius incoming` and the firewall. |
 | `database is locked` | Two app containers on one DB, or a long external query | Run one instance per database; keep `busy_timeout=5000`. |
-| BlastRADIUS `Error:` lines | RouterOS before 7.13 sends no `Message-Authenticator` | Expected. Upgrade RouterOS, then set `require_message_authenticator = yes` in `freeradius/clients.conf` and rebuild. |
+| BlastRADIUS `Error:` lines | `RADIUS_REQUIRE_MA=yes` while the router does not sign requests | Keep `no` for RouterOS before 7.13; upgrade and test, then switch it on and restart. |
+| User at zero quota is rejected instead of getting the Emergency Pass | Pass disabled, daily limit reached, or an earlier pass still running | Check `/admin/settings` and the user's `emergency_passes` rows; the limit is per Jalali day in `Asia/Tehran`. |
+| Emergency pass expires but the client stays online | CoA not reaching the router | Same checks as a failed kick; the worker retries, and the next Access-Request is rejected at the deadline. |
 | `Permission denied "/etc/raddb/clients.conf"` | File mode/owner lost after a manual edit | The entrypoint re-applies `root:radius 640`; rebuild the image if the file was replaced. |
 | Caddy cannot get a certificate | Port 80 blocked or DNS wrong | Check `SITE_ADDRESS`, DNS, and `docker compose logs caddy`. |
 | Wrong local time | Host clock/NTP | Fix NTP on the host; the container follows the host. |
@@ -272,6 +290,9 @@ docker compose logs --tail=200 miniradius
 - [ ] Backups leave the host and are protected.
 - [ ] `ZARINPAL_SANDBOX=0` and a production merchant are configured.
 - [ ] The host and router clocks are synchronised.
+- [ ] `RADIUS_REQUIRE_MA=yes` once every router sends `Message-Authenticator`.
+- [ ] Emergency Pass values and the daily limit fit your business (or the pass
+      is disabled at `/admin/settings`).
 - [ ] The image is rebuilt after editing files under `freeradius/`.
 
 ## 10. Command cheat sheet

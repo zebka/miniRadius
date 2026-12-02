@@ -1,7 +1,8 @@
 """Pure-Python .xlsx reader/writer (no openpyxl, no C extensions).
 
 Only what the portal needs: one sheet, inline strings, numbers and dates as
-text.  The generated file opens in Excel, LibreOffice and Google Sheets.
+text. Uploads are hardened against Zip/XML bombs; every exported text cell is
+neutralised against spreadsheet formula injection.
 """
 
 from __future__ import annotations
@@ -15,6 +16,21 @@ from xml.sax.saxutils import escape
 
 NS_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 NS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+DEFAULT_LIMITS = {
+    "xlsx_max_entries": 200,
+    "xlsx_max_decompressed": 32 * 1024 * 1024,
+    "xlsx_compression_ratio": 100,
+    "xlsx_max_rows": 5000,
+    "xlsx_max_cols": 30,
+    "xlsx_max_cell_chars": 200,
+}
+ALLOWED_PARTS = ("[Content_Types].xml", "_rels/.rels", "docProps/",
+                 "xl/workbook.xml", "xl/_rels/workbook.xml.rels",
+                 "xl/styles.xml", "xl/sharedStrings.xml", "xl/worksheets/",
+                 "xl/theme/")
+_DANGEROUS_XML = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.I)
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 _CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -49,6 +65,27 @@ _STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 _COL_RE = re.compile(r"([A-Z]+)(\d+)")
 
 
+def _limit(limits, name: str) -> int:
+    if limits is None:
+        return DEFAULT_LIMITS[name]
+    if isinstance(limits, dict):
+        return int(limits.get(name, DEFAULT_LIMITS[name]))
+    return int(getattr(limits, name, DEFAULT_LIMITS[name]))
+
+
+def safe_cell(value) -> str | None | int | float | bool:
+    """Prefix formula-looking text with an apostrophe before any export."""
+    if isinstance(value, bool) or isinstance(value, (int, float)) or value is None:
+        return value
+    text = str(value)
+    if not text:
+        return text
+    stripped = text.lstrip(" \u00a0")
+    if stripped and stripped[0] in _FORMULA_PREFIXES:
+        return "'" + text
+    return text
+
+
 def col_letter(index: int) -> str:
     letters = ""
     index += 1
@@ -59,6 +96,7 @@ def col_letter(index: int) -> str:
 
 
 def _cell(ref: str, value) -> str:
+    value = safe_cell(value)
     if value is None or value == "":
         return ""
     if isinstance(value, bool):
@@ -103,29 +141,65 @@ def _text(node) -> str:
     return "".join(node.itertext()) if node is not None else ""
 
 
-def read_xlsx(data: bytes) -> list[list[str]]:
-    """Read the first worksheet. Strings/numbers become str; blanks stay ''."""
+def _check_zip(zf: zipfile.ZipFile, limits) -> None:
+    infos = zf.infolist()
+    if len(infos) > _limit(limits, "xlsx_max_entries"):
+        raise ValueError("فایل xlsx دارای.entryهای بیش از حد مجاز است.")
+    total = 0
+    for info in infos:
+        name = info.filename
+        if (name.startswith("/") or "\\" in name or ".." in name.split("/")
+                or not name.startswith(ALLOWED_PARTS)):
+            raise ValueError("ساختار فایل xlsx نامعتبر است.")
+        total += info.file_size
+        if total > _limit(limits, "xlsx_max_decompressed"):
+            raise ValueError("حجم بازشدهٔ فایل xlsx بیش از حد مجاز است.")
+        ratio = _limit(limits, "xlsx_compression_ratio")
+        if ratio > 0 and info.compress_size > 0 and info.file_size > info.compress_size * ratio:
+            raise ValueError("فایل xlsx مشکوک به حملهٔ فشردهسازی است.")
+
+
+def _safe_xml(data: bytes) -> bytes:
+    if _DANGEROUS_XML.search(data):
+        raise ValueError("فایل xlsx حاوی موجودیت XML خطرناک است.")
+    return data
+
+
+def read_xlsx(data: bytes, limits=None, max_bytes: int | None = None) -> list[list[str]]:
+    """Read the first worksheet with strict Zip/XML bomb guards."""
+    if max_bytes and len(data) > max_bytes:
+        raise ValueError("حجم فایل بیش از حد مجاز است.")
+    if len(data) > _limit(limits or DEFAULT_LIMITS, "xlsx_max_decompressed"):
+        raise ValueError("حجم فایل بیش از حد مجاز است.")
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
         raise ValueError("فایل xlsx معتبر نیست.") from exc
     with zf:
+        _check_zip(zf, limits)
         names = set(zf.namelist())
         shared: list[str] = []
         if "xl/sharedStrings.xml" in names:
-            root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            root = ET.fromstring(_safe_xml(zf.read("xl/sharedStrings.xml")))
             for si in root.findall(f"{{{NS_MAIN}}}si"):
                 shared.append(_text(si))
+            if len(shared) > _limit(limits, "xlsx_max_rows") * _limit(limits, "xlsx_max_cols"):
+                raise ValueError("تعداد سلولهای فایل xlsx بیش از حد مجاز است.")
         sheet_name = "xl/worksheets/sheet1.xml"
         if sheet_name not in names:
             candidates = sorted(n for n in names if n.startswith("xl/worksheets/sheet"))
             if not candidates:
                 raise ValueError("شیت در فایل xlsx پیدا نشد.")
             sheet_name = candidates[0]
-        root = ET.fromstring(zf.read(sheet_name))
+        root = ET.fromstring(_safe_xml(zf.read(sheet_name)))
         rows: dict[int, dict[int, str]] = {}
+        max_rows = _limit(limits, "xlsx_max_rows")
+        max_cols = _limit(limits, "xlsx_max_cols")
+        max_chars = _limit(limits, "xlsx_max_cell_chars")
         for row in root.iter(f"{{{NS_MAIN}}}row"):
-            r_num = int(row.get("r") or (max(rows) + 1 if rows else 1))
+            r_num = int(row.get("r") or (len(rows) + 1))
+            if r_num > max_rows:
+                raise ValueError("تعداد ردیفهای فایل xlsx بیش از حد مجاز است.")
             cells = rows.setdefault(r_num, {})
             next_col = 0
             for cell in row.findall(f"{{{NS_MAIN}}}c"):
@@ -133,6 +207,8 @@ def read_xlsx(data: bytes) -> list[list[str]]:
                 match = _COL_RE.match(ref)
                 col_idx = _col_index(match.group(1)) if match else next_col
                 next_col = col_idx + 1
+                if col_idx >= max_cols:
+                    raise ValueError("تعداد ستونهای فایل xlsx بیش از حد مجاز است.")
                 ctype = cell.get("t")
                 value = ""
                 if ctype == "inlineStr":
@@ -150,10 +226,12 @@ def read_xlsx(data: bytes) -> list[list[str]]:
                     if raw.endswith(".0"):
                         raw = raw[:-2]
                     value = raw
+                if len(value) > max_chars:
+                    raise ValueError("متن یک سلول بیش از حد مجاز است.")
                 cells[col_idx] = value
         if not rows:
             return []
-        width = max(max(c) for c in rows.values()) + 1
+        width = min(max_cols, max(max(c) for c in rows.values()) + 1)
         return [[cells.get(i, "") for i in range(width)] for _, cells in sorted(rows.items())]
 
 
@@ -171,12 +249,14 @@ def write_csv(rows: list[list]) -> bytes:
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\r\n")
     for row in rows:
-        writer.writerow(row)
+        writer.writerow([safe_cell(value) for value in row])
     return ("\ufeff" + buffer.getvalue()).encode("utf-8")
 
 
-def read_csv(data: bytes) -> list[list[str]]:
+def read_csv(data: bytes, max_bytes: int | None = None) -> list[list[str]]:
     import csv
 
+    if max_bytes and len(data) > max_bytes:
+        raise ValueError("حجم فایل بیش از حد مجاز است.")
     text = data.decode("utf-8-sig", "replace")
     return [list(row) for row in csv.reader(io.StringIO(text)) if any(cell.strip() for cell in row)]

@@ -261,7 +261,7 @@ class App:
                 return html(render_error(404, "صفحه مورد نظر یافت نشد."), 404)
             handler, params = match
             req.params = params
-            return handler(req, self)
+            return handler(req, self, **params)
         except HTTPError as exc:
             return html(render_error(exc.status, exc.message or default_message(exc.status)), exc.status)
         except Redirect as exc:

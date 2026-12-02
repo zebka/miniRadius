@@ -1,49 +1,97 @@
-"""Background jobs: CoA kicks, pruning, archiving, cycle rollovers, backups.
+"""Background jobs: 30s enforcement, CoA kicks, payment reconciliation, backups.
 
-Runs in a daemon thread inside the portal process, so FreeRADIUS worker threads
-never block on a CoA request, a backup or a filesystem prune.
+Everything that touches the network (radclient, ZarinPal) runs in this thread,
+never inside FreeRADIUS and never in an HTTP request worker.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import re
 import sqlite3
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import db, radius, users
+from . import db, emergency, payments, radius, users
 
 log = logging.getLogger("miniradius.worker")
 
 KEEP_BACKUPS = 14
-MAX_KICK_ATTEMPTS = 5
+MAX_KICK_ATTEMPTS = 3
+KICK_COOLDOWN_SECONDS = 60
+
+REQUIRED_TABLES = {
+    "user_groups", "subscribers", "radcheck", "radreply", "radgroupcheck", "radgroupreply",
+    "radusergroup", "radacct", "radpostauth", "radacct_archive", "packages",
+    "transactions", "vouchers", "voucher_redemptions", "tickets",
+    "ticket_messages", "admins", "audit_log", "kicks", "settings",
+    "emergency_passes", "admin_reauth_tokens", "backups", "restores",
+    "schema_meta", "worker_status",
+}
+REQUIRED_VIEWS = {"v_radius_check", "v_radius_reply"}
+# Children before parents when deleting; parents before children when copying.
+COPY_TABLES = [
+    "user_groups", "subscribers", "radcheck", "radreply", "radgroupcheck",
+    "radgroupreply", "radusergroup", "packages", "vouchers",
+    "voucher_redemptions", "transactions", "tickets", "ticket_messages",
+    "radacct", "radacct_archive", "radpostauth", "kicks", "emergency_passes",
+    "admins", "admin_reauth_tokens", "audit_log", "settings", "worker_status",
+]
+DELETE_ORDER = [
+    "ticket_messages", "tickets", "voucher_redemptions", "transactions",
+    "vouchers", "radpostauth", "radacct", "radacct_archive", "kicks",
+    "emergency_passes", "admin_reauth_tokens", "radusergroup", "radcheck",
+    "radreply", "radgroupcheck", "radgroupreply", "packages", "subscribers",
+    "user_groups", "admins", "audit_log", "settings", "worker_status",
+]
+
+_stop: threading.Event | None = None
 
 
-# ---------------------------------------------------------------------- kicks
+def heartbeat(conn, stats: dict | None = None) -> None:
+    conn.execute(
+        """INSERT INTO worker_status (name, last_tick, last_success, tick_count)
+           VALUES ('kicker', datetime('now'), datetime('now'), 1)
+           ON CONFLICT(name) DO UPDATE SET
+               last_tick = datetime('now'), last_success = datetime('now'),
+               tick_count = worker_status.tick_count + 1, last_error = ''""")
+
+
+# -------------------------------------------------------------------- kicks
 def process_kicks(cfg, conn, limit: int = 20) -> int:
+    """Send CoA Disconnect-Requests due to the kick state machine."""
     rows = db.q(
         conn,
-        "SELECT * FROM kicks WHERE done = 0 AND attempts < ? ORDER BY id LIMIT ?",
-        (MAX_KICK_ATTEMPTS, limit))
+        """SELECT * FROM kicks
+            WHERE done = 0 AND attempts < ?
+              AND (last_attempt_at IS NULL OR last_attempt_at < datetime('now', ?))
+            ORDER BY id LIMIT ?""",
+        (MAX_KICK_ATTEMPTS, f"-{KICK_COOLDOWN_SECONDS} seconds", limit))
     handled = 0
     for row in rows:
         result = radius.send_disconnect(cfg, row["username"], row["acctsessionid"] or "")
-        done = 1 if result.ok else 0
-        attempts = row["attempts"] + 1
-        if not result.ok and attempts >= MAX_KICK_ATTEMPTS:
-            done = 1
+        attempts = int(row["attempts"]) + 1
+        if result.ok:
+            state, done = "acked", 1
+        elif attempts >= MAX_KICK_ATTEMPTS:
+            state, done = "failed", 1
+        else:
+            state, done = "sent", 0
         conn.execute(
-            """UPDATE kicks SET attempts = ?, done = ?, last_error = ?,
+            """UPDATE kicks SET attempts = ?, done = ?, state = ?, last_error = ?,
+                      last_attempt_at = datetime('now'),
                       finished_at = CASE WHEN ? = 1 THEN datetime('now') ELSE finished_at END
                 WHERE id = ?""",
-            (attempts, done, result.detail[:300], done, row["id"]))
+            (attempts, done, state, result.detail[:300], done, row["id"]))
         handled += 1
-        log.info("kick %s session=%s ok=%s (%s)", row["username"],
-                 row["acctsessionid"], result.ok, result.detail[:80])
-        if done:
+        log.info("kick %s session=%s state=%s (%s)", row["username"],
+                 row["acctsessionid"], state, result.detail[:80])
+        if result.ok and row["acctsessionid"]:
             conn.execute(
                 "UPDATE radacct SET acctstoptime = COALESCE(acctstoptime, datetime('now')), "
                 "acctterminatecause = COALESCE(acctterminatecause, 'Admin-Reset') "
@@ -52,7 +100,28 @@ def process_kicks(cfg, conn, limit: int = 20) -> int:
     return handled
 
 
-# ----------------------------------------------------------------- maintenance
+def enforce(conn) -> dict[str, int]:
+    """Scan open sessions; enqueue one CoA kick per policy violation."""
+    stats = {"expired_passes": 0, "kicks": 0}
+    with db.transaction(conn):
+        stats["expired_passes"] = emergency.expire_due(conn)
+        rows = db.q(
+            conn,
+            """SELECT DISTINCT r.username, r.acctsessionid,
+                      CASE WHEN s.enabled = 0 THEN 'disabled' ELSE 'quota-exhausted' END AS reason
+                 FROM radacct r JOIN subscribers s ON s.username = r.username
+                WHERE r.acctstoptime IS NULL
+                  AND (s.enabled = 0 OR
+                       (s.used_bytes >= s.base_quota_bytes + s.extra_quota_bytes
+                        AND NOT (s.enabled = 1 AND s.emergency_until > unixepoch()
+                                 AND s.used_bytes < s.emergency_limit_used_bytes)))""")
+        for row in rows:
+            stats["kicks"] += db.enqueue_kick(conn, row["username"], row["reason"],
+                                              row["acctsessionid"])
+    return stats
+
+
+# --------------------------------------------------------------- maintenance
 def prune(conn, prune_days: int = 30, archive_days: int = 120) -> dict:
     authrows = conn.execute(
         "DELETE FROM radpostauth WHERE authdate < datetime('now', ?)",
@@ -68,30 +137,38 @@ def prune(conn, prune_days: int = 30, archive_days: int = 120) -> dict:
             WHERE acctstoptime IS NOT NULL
               AND acctstoptime < datetime('now', ?)""",
         (f"-{int(archive_days)} days",)).rowcount
-    # Closed kick rows are only useful for a short audit window.
     conn.execute("DELETE FROM kicks WHERE done = 1 AND created_at < datetime('now', '-30 days')")
     if authrows or moves or removed:
         log.info("prune: postauth=%s archived=%s removed=%s", authrows, moves, removed)
     return {"postauth": authrows, "archived": moves, "removed": removed}
 
 
-# ---------------------------------------------------------------------- backup
-def backup_now(cfg, conn) -> Path:
+# -------------------------------------------------------------------- backup
+def backup_now(cfg, conn, kind: str = "scheduled", created_by: str = "system") -> Path:
+    """Online, consistent copy via VACUUM INTO (safe while radiusd is writing)."""
     cfg.backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     target = cfg.backup_dir / f"radius-{stamp}.db"
-    dst = sqlite3.connect(str(target))
-    try:
-        conn.backup(dst)
-    finally:
-        dst.close()
-    backups = sorted(cfg.backup_dir.glob("radius-*.db"), key=lambda p: p.stat().st_mtime)
+    suffix = 1
+    while target.exists():
+        target = cfg.backup_dir / f"radius-{stamp}-{suffix}.db"
+        suffix += 1
+    conn.execute("VACUUM INTO ?", (str(target),))
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    with db.transaction(conn):
+        conn.execute(
+            """INSERT INTO backups (name, path, size_bytes, sha256, kind, created_by)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(name) DO UPDATE SET sha256 = excluded.sha256""",
+            (target.name, str(target), target.stat().st_size, digest, kind, created_by))
+        db.set_setting(conn, "last_backup", db.utc_now())
+    backups = sorted(cfg.backup_dir.glob("radius-*.db"),
+                     key=lambda p: p.stat().st_mtime)
     for old in backups[:-KEEP_BACKUPS]:
         try:
             old.unlink()
         except OSError:
             pass
-    db.set_setting(conn, "last_backup", db.utc_now())
     log.info("backup written: %s", target)
     return target
 
@@ -107,23 +184,35 @@ def maybe_backup(cfg, conn) -> Path | None:
     return backup_now(cfg, conn)
 
 
-def validate_backup(data: bytes) -> str:
+def validate_backup(data: bytes, cfg=None) -> str:
     """Return an error message, or '' when the upload is a usable radius.db."""
-    import tempfile
-
     with tempfile.NamedTemporaryFile(delete=False, suffix=".db") as tmp:
         tmp.write(data)
         path = tmp.name
     try:
         check = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
-            result = check.execute("PRAGMA integrity_check").fetchone()
-            if not result or result[0] != "ok":
+            if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 return "فایل پشتیبان خراب است."
             tables = {r[0] for r in check.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
-            if not {"subscribers", "radcheck", "transactions"} <= tables:
-                return "این فایل مربوط به miniRadius نیست."
+            views = {r[0] for r in check.execute(
+                "SELECT name FROM sqlite_master WHERE type='view'")}
+            if not REQUIRED_TABLES <= tables or not REQUIRED_VIEWS <= views:
+                return "این فایل مربوط به نسخهٔ فعلی miniRadius نیست."
+            for table, columns in (
+                ("subscribers", {"username", "used_bytes", "emergency_until",
+                                 "emergency_limit_used_bytes"}),
+                ("kicks", {"username", "state", "done"}),
+                ("transactions", {"amount_irr", "authority", "status"}),
+            ):
+                actual = {r[1] for r in check.execute(f"PRAGMA table_info({table})")}
+                if not columns <= actual:
+                    return f"ساختار جدول {table} با نسخهٔ فعلی سازگار نیست."
+            version = check.execute(
+                "SELECT MAX(version) FROM schema_meta").fetchone()[0]
+            if version is None:
+                return "نسخهٔ اسکیمای پشتیبان مشخص نیست."
         finally:
             check.close()
         return ""
@@ -136,57 +225,115 @@ def validate_backup(data: bytes) -> str:
             pass
 
 
-def restore_from_bytes(conn, data: bytes) -> str:
-    """Replace the live database content with a verified backup.
-
-    Uses the SQLite backup API instead of swapping the file, so FreeRADIUS'
-    open connection stays valid.
-    """
-    problem = validate_backup(data)
+def restore_from_bytes(conn, data: bytes, cfg=None, admin: str = "system",
+                       ip: str = "") -> str:
+    """Validate in a temp file, take a pre-restore backup, then copy atomically."""
+    problem = validate_backup(data, cfg)
     if problem:
         return problem
-    import tempfile
-
     with tempfile.NamedTemporaryFile(delete=False, suffix=".db") as tmp:
         tmp.write(data)
         path = tmp.name
+    pre_backup_name = ""
+    restore_id = 0
+    attached = False
     try:
-        src = sqlite3.connect(path)
-        try:
-            src.backup(conn)
-        finally:
-            src.close()
+        if cfg is not None:
+            target = backup_now(cfg, conn, kind="pre-restore", created_by=admin)
+            pre_backup_name = target.name
+        # ATTACH is not permitted inside a transaction; do it before BEGIN.
+        conn.execute("ATTACH DATABASE ? AS restore_src", (path,))
+        attached = True
+        with db.transaction(conn):
+            cur = conn.execute(
+                """INSERT INTO restores (source_path, integrity_check, schema_check, status,
+                                         created_by, ip)
+                   VALUES (?, 'ok', 'ok', 'validated', ?, ?)""",
+                (path, admin, ip))
+            restore_id = int(cur.lastrowid)
+            trigger_sql = [row[0] for row in conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name IN "
+                "('trg_radacct_ai','trg_radacct_au') AND sql IS NOT NULL")]
+            trigger_names = []
+            for sql in trigger_sql:
+                match = re.search(r'TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"\[]?\w+[`"\]]?)', sql, re.I)
+                if match:
+                    trigger_names.append(match.group(1).strip('`"[]'))
+            for name in trigger_names:
+                conn.execute(f'DROP TRIGGER IF EXISTS "{name}"')
+            for table in DELETE_ORDER:
+                conn.execute(f"DELETE FROM {table}")
+            for table in COPY_TABLES:
+                conn.execute(f"INSERT INTO {table} SELECT * FROM restore_src.{table}")
+            for sql in trigger_sql:
+                conn.execute(sql)
+            conn.execute("UPDATE restores SET status = 'completed', "
+                         "pre_restore_backup_id = ? WHERE id = ?",
+                         (db.scalar(conn, "SELECT id FROM backups WHERE name = ?",
+                                    (pre_backup_name,), 0) or None, restore_id))
+            db.add_audit(conn, admin, "backup.restore", pre_backup_name or "upload",
+                         {"pre_restore_backup": pre_backup_name, "source": "upload"},
+                         ip)
+        conn.execute("DETACH DATABASE restore_src")
+        attached = False
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        if cfg is not None:
+            db.init_db(str(cfg.db_path))
+        return ""
+    except Exception as exc:
+        log.exception("restore failed")
+        if attached:
+            try:
+                conn.execute("DETACH DATABASE restore_src")
+            except sqlite3.Error:
+                pass
+        with db.transaction(conn):
+            conn.execute("UPDATE restores SET status = 'failed', error = ? WHERE id = ?",
+                         (str(exc)[:500], restore_id))
+        return f"بازیابی ناموفق بود: {str(exc)[:200]}"
     finally:
         try:
             os.unlink(path)
         except OSError:
             pass
-    # Older backups may miss newer tables/indexes.
-    conn.executescript(db.SCHEMA)
-    return ""
 
 
 # ------------------------------------------------------------------ the loop
-def run_once(cfg, conn) -> dict:
-    stats = {"kicks": process_kicks(cfg, conn),
-             "cycles": users.run_cycle_rollovers(conn)}
+def run_once(cfg, conn, gateway=None) -> dict:
+    stats = {"enforce": enforce(conn)}
+    stats["kicks"] = process_kicks(cfg, conn)
+    stats["payments"] = payments.reconcile_pending(conn, gateway)
+    stats["cycles"] = users.run_cycle_rollovers(conn)
     stats.update(prune(conn, cfg.prune_days, cfg.archive_days))
     if maybe_backup(cfg, conn):
         stats["backup"] = 1
+    heartbeat(conn, stats)
     return stats
 
 
-def start(cfg) -> threading.Thread:
+def stop() -> None:
+    if _stop is not None:
+        _stop.set()
+
+
+def start(cfg, gateway=None) -> threading.Thread:
+    """Non-daemon worker so the portal can join it on shutdown."""
+    global _stop
+    _stop = threading.Event()
+
     def loop() -> None:
-        time.sleep(2)
-        while True:
+        # Let DB init and radiusd finish before the first enforcement pass.
+        if _stop.wait(2):
+            return
+        while not _stop.is_set():
             try:
                 conn = db.get_conn(str(cfg.db_path))
-                run_once(cfg, conn)
+                run_once(cfg, conn, gateway)
             except Exception:
                 log.exception("worker iteration failed")
-            time.sleep(max(2, cfg.worker_interval))
+            if _stop.wait(cfg.worker_interval):
+                break
 
-    thread = threading.Thread(target=loop, name="miniradius-worker", daemon=True)
+    thread = threading.Thread(target=loop, name="miniradius-worker", daemon=False)
     thread.start()
     return thread

@@ -214,16 +214,40 @@ def bulk_bonus(conn, usernames: Iterable[str], group: str | None, bonus_bytes: i
 
 
 def run_cycle_rollovers(conn) -> int:
-    """Reset usage for subscribers whose billing cycle has elapsed."""
+    """Reset usage when the pure-Python Jalali billing cycle has elapsed."""
+    from . import jalali
+
+    today = jalali.today_jalali()
     rows = db.q(
         conn,
-        """SELECT s.username, s.cycle_start, g.billing_cycle_days
-             FROM subscribers s JOIN user_groups g ON g.id = s.group_id
-            WHERE s.cycle_start <= datetime('now', '-' || g.billing_cycle_days || ' days')""")
+        """SELECT s.username, s.cycle_start, s.cycle_start_jalali,
+                  s.next_reset_jalali, g.billing_cycle_days, g.cycle_months
+             FROM subscribers s JOIN user_groups g ON g.id = s.group_id""")
+    count = 0
     for row in rows:
-        db.reset_usage(conn, row["username"])
-        db.enqueue_kick(conn, row["username"], reason="cycle-reset")
-    return len(rows)
+        anchor = row["cycle_start_jalali"]
+        if not anchor and row["cycle_start"]:
+            try:
+                from datetime import datetime
+                d = datetime.strptime(str(row["cycle_start"])[:10], "%Y-%m-%d")
+                anchor = jalali.format_jalali(
+                    jalali.gregorian_to_jalali(d.year, d.month, d.day))
+            except ValueError:
+                anchor = today
+        anchor = anchor or today
+        months = int(row["cycle_months"] or 1)
+        next_reset = row["next_reset_jalali"] or jalali.add_jalali_months(anchor, months)
+        # Legacy day-based groups still roll over even if the Jalali date is ahead.
+        legacy = str(row["cycle_start"] or "") <= db.days_ago(int(row["billing_cycle_days"] or 30))
+        if today >= next_reset or (not row["next_reset_jalali"] and legacy):
+            db.reset_usage(conn, row["username"], cycle_start=db.utc_now())
+            conn.execute(
+                "UPDATE subscribers SET cycle_start_jalali = ?, next_reset_jalali = ? "
+                "WHERE username = ?",
+                (today, jalali.add_jalali_months(today, months), row["username"]))
+            db.enqueue_kick(conn, row["username"], reason="cycle-reset")
+            count += 1
+    return count
 
 
 # ---------------------------------------------------------------------------

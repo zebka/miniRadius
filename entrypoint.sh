@@ -13,6 +13,12 @@ DB_PATH="${DB_PATH:-$DATA_DIR/radius.db}"
 BACKUP_DIR="${BACKUP_DIR:-$DATA_DIR/backups}"
 RADIUS_SECRET="${RADIUS_SECRET:-}"
 NAS_CLIENT_CIDR="${NAS_CLIENT_CIDR:-0.0.0.0/0}"
+RADIUS_REQUIRE_MA="${RADIUS_REQUIRE_MA:-no}"
+
+case "$RADIUS_REQUIRE_MA" in
+	yes|no) ;;
+	*) echo "miniRadius: RADIUS_REQUIRE_MA must be yes or no" >&2; exit 1 ;;
+esac
 
 if [ -z "$RADIUS_SECRET" ]; then
 	echo "miniRadius: RADIUS_SECRET is empty; refusing to start" >&2
@@ -26,6 +32,7 @@ chmod 700 "$BACKUP_DIR"
 
 # --- render the FreeRADIUS templates -------------------------------------
 DB_PATH="$DB_PATH" RADIUS_SECRET="$RADIUS_SECRET" NAS_CLIENT_CIDR="$NAS_CLIENT_CIDR" \
+RADIUS_REQUIRE_MA="$RADIUS_REQUIRE_MA" \
 python3 - <<'PY'
 import os
 import pathlib
@@ -35,6 +42,7 @@ mapping = {
     "__DB_PATH__": os.environ["DB_PATH"],
     "__RADIUS_SECRET__": os.environ["RADIUS_SECRET"],
     "__NAS_CIDR__": os.environ["NAS_CLIENT_CIDR"],
+    "__RADIUS_REQUIRE_MA__": os.environ["RADIUS_REQUIRE_MA"],
 }
 for relative in ("clients.conf", "mods-available/sql"):
     path = raddb / relative
@@ -67,6 +75,14 @@ APP_PID=$!
 
 shutdown() {
 	kill -TERM "$RADIUS_PID" "$APP_PID" 2>/dev/null || true
+	# Give the portal time to join its worker thread and radiusd time to flush
+	# accounting; escalate if either child ignores SIGTERM.
+	i=0
+	while [ "$i" -lt 50 ] && { kill -0 "$RADIUS_PID" 2>/dev/null || kill -0 "$APP_PID" 2>/dev/null; }; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	kill -KILL "$RADIUS_PID" "$APP_PID" 2>/dev/null || true
 }
 trap shutdown INT TERM
 

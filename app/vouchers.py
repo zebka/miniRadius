@@ -8,9 +8,10 @@ parallel requests can never consume one code twice.
 from __future__ import annotations
 
 import secrets
+import time
 from dataclasses import dataclass
 
-from . import db
+from . import db, jalali
 from .security import normalize_code
 
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
@@ -35,6 +36,13 @@ def find(conn, code: str):
     return db.q1(conn, "SELECT * FROM vouchers WHERE code = ?", (normalize_code(code),))
 
 
+def expired(voucher) -> bool:
+    """Check expiry in Asia/Tehran; Jalali is authoritative when present."""
+    if voucher["expires_jalali"]:
+        return jalali.jalali_to_epoch_end(voucher["expires_jalali"]) < int(time.time())
+    return bool(voucher["expires_at"] and voucher["expires_at"] < db.utc_now())
+
+
 def redeem_gift(conn, username: str, code: str) -> RedeemResult:
     normalized = normalize_code(code)
     if not normalized:
@@ -51,7 +59,7 @@ def redeem_gift(conn, username: str, code: str) -> RedeemResult:
         if not voucher["enabled"]:
             conn.execute("ROLLBACK")
             return RedeemResult(False, "این کد غیرفعال است.")
-        if voucher["expires_at"] and voucher["expires_at"] < db.utc_now():
+        if expired(voucher):
             conn.execute("ROLLBACK")
             return RedeemResult(False, "مهلت استفاده از این کد تمام شده است.")
         if voucher["max_uses"] and voucher["used_count"] >= voucher["max_uses"]:
@@ -95,8 +103,8 @@ def redeem_gift(conn, username: str, code: str) -> RedeemResult:
 
 def create(conn, *, kind: str, count: int = 1, gift_bytes: int = 0,
            discount_percent: int = 0, discount_amount_irr: int = 0,
-           expires_at: str | None = None, max_uses: int = 0,
-           per_user_uses: int = 1, note: str = "") -> list[str]:
+           expires_at: str | None = None, expires_jalali: str | None = None,
+           max_uses: int = 0, per_user_uses: int = 1, note: str = "") -> list[str]:
     if kind not in ("gift", "discount"):
         raise ValueError("kind must be gift or discount")
     count = max(1, min(2000, int(count)))
@@ -110,10 +118,10 @@ def create(conn, *, kind: str, count: int = 1, gift_bytes: int = 0,
             conn.execute(
                 """INSERT INTO vouchers
                    (code, kind, gift_bytes, discount_percent, discount_amount_irr,
-                    expires_at, max_uses, per_user_uses, note)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    expires_at, expires_jalali, max_uses, per_user_uses, note)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (code, kind, max(0, gift_bytes), max(0, min(100, discount_percent)),
-                 max(0, discount_amount_irr), expires_at or None,
+                 max(0, discount_amount_irr), expires_at or None, expires_jalali or None,
                  max(0, max_uses), max(1, per_user_uses), note[:200]),
             )
             codes.append(code)

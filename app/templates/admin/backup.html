@@ -3,13 +3,14 @@
 <div class="grid grid-2">
   <section class="card">
     <h2>پشتیبان جدید</h2>
-    <p class="muted">پشتیبان آنلاین با SQLite Backup API در <span class="mono">{{backup_dir}}</span> ساخته می‌شود.</p>
+    <p class="muted">پشتیبان آنلاین با <span class="mono">VACUUM INTO</span> در <span class="mono">{{backup_dir}}</span> ساخته می‌شود.</p>
     <form method="post" action="/admin/backup">
       <input type="hidden" name="_csrf" value="{{csrf}}">
       <button class="btn" type="submit">ساخت پشتیبان اکنون</button>
     </form>
     <p class="hint">آخرین پشتیبان خودکار: {{last_backup}}</p>
     <h3 style="margin-top:1rem">دانلود پشتیبان‌ها</h3>
+    <p class="hint">برای دانلود، رمز ادمین را دوباره وارد کنید. توکن یکبار مصرف و تنها ۵ دقیقه معتبر است و در گزارش ثبت میشود.</p>
     {{files}}
   </section>
 
@@ -21,7 +22,7 @@
         <label for="file">فایل .db پشتیبان</label>
         <input id="file" type="file" name="file" accept=".db,.sqlite,.sqlite3" required>
       </div>
-      <p class="notice notice-warn">بازیابی، داده‌های فعلی را جایگزین می‌کند. پیش از بازیابی یک پشتیبان تازه بگیرید.</p>
+      <p class="notice notice-warn">پیش از بازیابی، فایل در مکانی موقت بررسی میشود (<span class="mono">integrity_check</span> + اعتبارسنجی اسکیما)، سپس بهطور خودکار پشتیبان قبل از بازیابی گرفته میشود.</p>
       <button class="btn btn-danger" type="submit"
               data-confirm="همه داده‌های فعلی با فایل انتخابی جایگزین می‌شود. ادامه می‌دهید؟">بازیابی</button>
     </form>

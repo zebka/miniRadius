@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
+import secrets
+import time
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
-from . import db, fmt, pages, payments, session, tickets, users, vouchers, web, worker
+from . import (db, emergency, fmt, jalali, pages, payments, radius, session,
+               tickets, users, vouchers, web, worker)
 from .render import Safe, esc, options, render, table
 from .security import (normalize_code, normalize_text, parse_ip, password_problem,
                        safe_next, in_cidrs, verify_password)
@@ -60,7 +65,11 @@ def build_router() -> web.Router:
     router.add("GET", r"/admin/backup", backup_page)
     router.add("POST", r"/admin/backup", backup_create)
     router.add("POST", r"/admin/backup/restore", backup_restore)
+    router.add("POST", r"/admin/backup/reauth", backup_reauth)
     router.add("GET", r"/admin/backup/download/(?P<name>[A-Za-z0-9._-]+)", backup_download)
+
+    router.add("GET", r"/admin/settings", settings_page)
+    router.add("POST", r"/admin/settings", settings_submit)
     return router
 
 
@@ -420,9 +429,9 @@ def user_import(req, app):
     name = (upload.filename or "").lower()
     try:
         if name.endswith(".xlsx") or upload.data[:2] == b"PK":
-            table_rows = read_xlsx(upload.data)
+            table_rows = read_xlsx(upload.data, app.cfg, app.cfg.max_upload_bytes)
         elif name.endswith(".csv"):
-            table_rows = read_csv(upload.data)
+            table_rows = read_csv(upload.data, app.cfg.max_upload_bytes)
         else:
             return pages.redirect_with("/admin/users", "فقط xlsx یا csv مجاز است.", ok=False)
         summary = users.import_users(conn, table_rows, req.get("mode", "upsert"))
@@ -599,7 +608,7 @@ def vouchers_page(req, app, created: list[str] | None = None):
         rows.append([
             Safe(f'<span class="code-chip">{esc(vouchers.display_code(v["code"]))}</span>'),
             "هدیه" if v["kind"] == "gift" else "تخفیف", value,
-            esc(v["expires_at"] or "-"),
+            esc(jalali.fa_jalali(v["expires_jalali"]) if v["expires_jalali"] else "-"),
             f'{fmt.fa_digits(v["used_count"])} / {fmt.fa_digits(v["max_uses"]) if v["max_uses"] else "∞"}',
             "فعال" if v["enabled"] else "غیرفعال",
             Safe(f'<form method="post" action="/admin/vouchers/{v["id"]}/toggle" class="inline">'
@@ -638,7 +647,15 @@ def vouchers_submit(req, app):
     except ValueError:
         return pages.redirect_with("/admin/vouchers", "مقادیر نامعتبر است.", ok=False)
     expires = normalize_text(req.get("expires"))
-    expires_at = f"{expires} 23:59:59" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", expires) else None
+    expires_jalali = jalali.format_jalali(expires) if jalali.is_valid_jalali(expires) else ""
+    expires_at = None
+    if expires_jalali:
+        from datetime import datetime as _dt
+        expires_at = _dt.fromtimestamp(jalali.jalali_to_epoch_end(expires_jalali),
+                                       timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    elif expires:
+        return pages.redirect_with("/admin/vouchers",
+                                   "تاریخ انقضا را به صورت شمسی (YYYY-MM-DD) وارد کنید.", ok=False)
     if kind == "gift" and gift_bytes <= 0:
         return pages.redirect_with("/admin/vouchers", "حجم هدیه باید بیشتر از صفر باشد.", ok=False)
     if kind == "discount" and percent <= 0 and amount <= 0:
@@ -647,7 +664,8 @@ def vouchers_submit(req, app):
                             gift_bytes=gift_bytes if kind == "gift" else 0,
                             discount_percent=percent if kind == "discount" else 0,
                             discount_amount_irr=amount if kind == "discount" else 0,
-                            expires_at=expires_at, max_uses=max_uses, per_user_uses=per_user,
+                            expires_at=expires_at, expires_jalali=expires_jalali or None,
+                             max_uses=max_uses, per_user_uses=per_user,
                             note=req.get("note", ""))
     with db.transaction(conn):
         db.add_audit(conn, admin["username"], "voucher.create", f"{len(codes)} codes",
@@ -820,7 +838,7 @@ def audit_page(req, app):
 
 
 # ---------------------------------------------------------------------- backup
-def _backup_files(app) -> str:
+def _backup_files(app, csrf: str) -> str:
     parts = ["<ul>"]
     files = sorted(app.cfg.backup_dir.glob("radius-*.db"),
                    key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
@@ -828,8 +846,15 @@ def _backup_files(app) -> str:
         parts.append('<li class="muted">پشتیبانی ساخته نشده است.</li>')
     for path in files[:14]:
         size = fmt.human_bytes(path.stat().st_size)
-        parts.append(f'<li><a href="/admin/backup/download/{esc(path.name)}" class="mono">{esc(path.name)}</a>'
-                     f' <small class="muted">({size})</small></li>')
+        parts.append(
+            '<li><form method="post" action="/admin/backup/reauth" class="inline">'
+            f'<input type="hidden" name="_csrf" value="{esc(csrf)}">'
+            f'<input type="hidden" name="name" value="{esc(path.name)}">'
+            '<input type="password" name="password" placeholder="رمز ادمین" '
+            'required size="12" aria-label="رمز ادمین برای تأیید دانلود">'
+            '<button class="btn btn-small" type="submit">تأیید و دانلود</button></form>'
+            f' <span class="mono">{esc(path.name)}</span>'
+            f' <small class="muted">({size})</small></li>')
     parts.append("</ul>")
     return "".join(parts)
 
@@ -837,11 +862,12 @@ def _backup_files(app) -> str:
 def backup_page(req, app):
     conn = app.conn
     payload, admin = session.require_admin(app.cfg, req, conn)
+    csrf = session.csrf_for(app.cfg, payload)
     content = render("admin/backup.html",
-                     csrf=session.csrf_for(app.cfg, payload),
+                     csrf=csrf,
                      backup_dir=esc(str(app.cfg.backup_dir)),
                      last_backup=fmt.fa_date(db.setting(conn, "last_backup"), with_time=True),
-                     files=Safe(_backup_files(app)),
+                     files=Safe(_backup_files(app, csrf)),
                      prune_days=fmt.fa_digits(app.cfg.prune_days),
                      archive_days=fmt.fa_digits(app.cfg.archive_days),
                      backup_hours=fmt.fa_digits(round(app.cfg.backup_interval / 3600, 1)))
@@ -852,10 +878,72 @@ def backup_create(req, app):
     conn = app.conn
     payload, admin = session.require_admin(app.cfg, req, conn)
     session.check_csrf(app.cfg, req, payload)
-    path = worker.backup_now(app.cfg, conn)
+    path = worker.backup_now(app.cfg, conn, kind="manual", created_by=admin["username"])
     with db.transaction(conn):
         db.add_audit(conn, admin["username"], "backup.create", path.name, None, req.client_ip)
     return pages.redirect_with("/admin/backup", f"پشتیبان {path.name} ساخته شد.")
+
+
+def backup_reauth(req, app):
+    """Fresh admin password confirmation for a one-time, 5-minute download token."""
+    conn = app.conn
+    payload, admin = session.require_admin(app.cfg, req, conn)
+    session.check_csrf(app.cfg, req, payload)
+    name = normalize_text(req.get("name"))
+    if not re.fullmatch(r"radius-\d{8}-\d{6}(?:-\d+)?\.db", name):
+        return web.html("فایل نامعتبر است.", 400)
+    if not (app.cfg.backup_dir / name).is_file():
+        return web.html("فایل پیدا نشد.", 404)
+    password = normalize_text(req.get("password"))
+    if not verify_password(password, admin["password_hash"]):
+        with db.transaction(conn):
+            db.add_audit(conn, admin["username"], "backup.reauth.denied", name,
+                         None, req.client_ip, result="denied")
+        return pages.redirect_with("/admin/backup", "رمز ادمین درست نیست.", ok=False)
+    token = secrets.token_urlsafe(32)
+    expires = (datetime.now(timezone.utc) + timedelta(seconds=app.cfg.reauth_ttl)).strftime(
+        "%Y-%m-%d %H:%M:%S")
+    sid_hash = hashlib.sha256(payload["sid"].encode("utf-8")).hexdigest()
+    with db.transaction(conn):
+        conn.execute(
+            """INSERT INTO admin_reauth_tokens
+               (token_hash, admin_id, session_sid_hash, ip, expires_at)
+               VALUES (?, ?, ?, ?, ?)""",
+            (hashlib.sha256(token.encode("utf-8")).hexdigest(), admin["id"],
+             sid_hash, req.client_ip, expires))
+        db.add_audit(conn, admin["username"], "backup.reauth.ok", name, None, req.client_ip)
+    return web.redirect(f"/admin/backup/download/{quote(name)}?token={quote(token)}", 303)
+
+
+def backup_download(req, app, name: str):
+    conn = app.conn
+    payload, admin = session.require_admin(app.cfg, req, conn)
+    if not re.fullmatch(r"radius-\d{8}-\d{6}(?:-\d+)?\.db", name):
+        return web.html("فایل نامعتبر است.", 400)
+    path = app.cfg.backup_dir / name
+    if not path.is_file():
+        return web.html("فایل پیدا نشد.", 404)
+    token = req.query("token", "")
+    row = None
+    if token:
+        row = db.q1(conn, "SELECT * FROM admin_reauth_tokens WHERE token_hash = ?",
+                    (hashlib.sha256(token.encode("utf-8")).hexdigest(),))
+    sid_hash = hashlib.sha256(payload.get("sid", "").encode("utf-8")).hexdigest()
+    valid = bool(row and row["used_at"] is None and row["expires_at"] > db.utc_now()
+                 and row["admin_id"] == admin["id"]
+                 and row["session_sid_hash"] == sid_hash)
+    if not valid:
+        with db.transaction(conn):
+            db.add_audit(conn, admin["username"], "backup.download", name,
+                         {"reason": "missing-or-invalid-reauth"}, req.client_ip,
+                         result="denied")
+        return web.html("برای دانلود باید رمز ادمین را دوباره تأیید کنید.", 403)
+    with db.transaction(conn):
+        conn.execute("UPDATE admin_reauth_tokens SET used_at = datetime('now') "
+                     "WHERE token_hash = ?", (row["token_hash"],))
+        db.add_audit(conn, admin["username"], "backup.download", name,
+                     {"size": path.stat().st_size}, req.client_ip)
+    return web.file_response(path.read_bytes(), name, "application/x-sqlite3")
 
 
 def backup_restore(req, app):
@@ -865,21 +953,53 @@ def backup_restore(req, app):
     upload = req.file("file")
     if upload is None or not upload.data:
         return pages.redirect_with("/admin/backup", "فایلی انتخاب نشد.", ok=False)
-    problem = worker.restore_from_bytes(conn, upload.data)
+    if len(upload.data) > app.cfg.max_upload_bytes:
+        return pages.redirect_with("/admin/backup", "حجم فایل بیش از حد مجاز است.", ok=False)
+    problem = worker.restore_from_bytes(conn, upload.data, app.cfg,
+                                        admin["username"], req.client_ip)
     if problem:
         return pages.redirect_with("/admin/backup", problem, ok=False)
-    with db.transaction(conn):
-        db.add_audit(conn, admin["username"], "backup.restore", upload.filename or "upload",
-                     {"size": len(upload.data)}, req.client_ip)
     return pages.redirect_with("/admin/backup", "بازیابی انجام شد.")
 
 
-def backup_download(req, app, name: str):
+# ------------------------------------------------------------------- settings
+def settings_page(req, app):
     conn = app.conn
     payload, admin = session.require_admin(app.cfg, req, conn)
-    if not re.fullmatch(r"radius-\d{8}-\d{6}\.db", name):
-        return web.html("فایل نامعتبر است.", 400)
-    path = app.cfg.backup_dir / name
-    if not path.is_file():
-        return web.html("فایل پیدا نشد.", 404)
-    return web.file_response(path.read_bytes(), name, "application/x-sqlite3")
+    values = emergency.settings_snapshot(conn, app.cfg)
+    content = render(
+        "admin/settings.html",
+        csrf=session.csrf_for(app.cfg, payload),
+        seconds=fmt.fa_digits(values["emergency_seconds"]),
+        megabytes=fmt.fa_digits(round(values["emergency_bytes"] / 1024**2)),
+        rate=esc(values["emergency_rate_limit"]),
+        daily=fmt.fa_digits(values["emergency_daily_limit"]),
+        max_seconds=fmt.fa_digits(300),
+        max_mb=fmt.fa_digits(1024),
+        max_daily=fmt.fa_digits(10))
+    return _page(req, app, "تنظیمات دسترسی موقت", content, "settings", payload, admin)
+
+
+def settings_submit(req, app):
+    conn = app.conn
+    payload, admin = session.require_admin(app.cfg, req, conn)
+    session.check_csrf(app.cfg, req, payload)
+    try:
+        seconds = max(1, min(300, int(normalize_text(req.get("seconds")))))
+        megabytes = max(1, min(1024, int(normalize_text(req.get("megabytes")))))
+        daily = max(0, min(10, int(normalize_text(req.get("daily")))))
+    except ValueError:
+        return pages.redirect_with("/admin/settings", "مقادیر عددی نامعتبر است.", ok=False)
+    rate = normalize_text(req.get("rate"))
+    if not radius.valid_rate_limit(rate):
+        return pages.redirect_with("/admin/settings", "محدودیت سرعت نامعتبر است.", ok=False)
+    with db.transaction(conn):
+        for key, value in (("emergency_seconds", seconds),
+                           ("emergency_bytes", megabytes * 1024**2),
+                           ("emergency_rate_limit", rate),
+                           ("emergency_daily_limit", daily)):
+            db.set_setting(conn, key, str(value))
+        db.add_audit(conn, admin["username"], "settings.emergency", "emergency",
+                     {"seconds": seconds, "megabytes": megabytes,
+                      "rate": rate, "daily": daily}, req.client_ip)
+    return pages.redirect_with("/admin/settings", "تنظیمات ذخیره شد.")

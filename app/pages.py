@@ -6,14 +6,14 @@ from urllib.parse import quote
 
 from . import fmt
 from .render import Safe, esc, render
-from .web import Redirect
+from .web import Redirect, redirect
 
 
 def redirect_with(path: str, message: str = "", ok: bool = True) -> Redirect:
     if message:
         sep = "&" if "?" in path else "?"
         path = f"{path}{sep}m={quote(message)}&t={'ok' if ok else 'err'}"
-    return Redirect(path, 303)
+    return redirect(path, 303)
 
 
 def flash_from(req) -> str:
@@ -71,6 +71,7 @@ def admin_nav(admin, csrf: str, active: str = "") -> str:
         ("/admin/tickets", "پیام‌ها", "tickets"),
         ("/admin/audit", "گزارش", "audit"),
         ("/admin/backup", "پشتیبان", "backup"),
+        ("/admin/settings", "تنظیمات", "settings"),
     ]
     links = _nav_links(items, active)
     return (f'<nav class="nav nav-admin"><div class="brand">miniRadius <span class="tag">مدیریت</span></div>'

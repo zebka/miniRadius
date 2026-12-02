@@ -48,6 +48,15 @@ def money(irr) -> str:
     return fa_digits(f"{value:,}")
 
 
+def money_label(irr) -> str:
+    """Explicit dual label: all stored amounts are Rials (IRR), 10 Rials = 1 Toman."""
+    try:
+        value = int(irr)
+    except (TypeError, ValueError):
+        return "-"
+    return f"{money(value)} ریال ({money(value // 10)} تومان)"
+
+
 def parse_dt(value: str | None) -> datetime | None:
     if not value:
         return None

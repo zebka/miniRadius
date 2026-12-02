@@ -66,7 +66,7 @@ def main() -> int:
     )
     cfg = config.load()
     app = prepare(cfg)
-    worker.start(cfg)
+    worker_thread = worker.start(cfg, app.gateway)
 
     server = web.Server((cfg.bind, cfg.port), app)
 
@@ -85,6 +85,8 @@ def main() -> int:
         server.serve_forever()
     finally:
         server.server_close()
+        worker.stop()
+        worker_thread.join(timeout=15)
     return 0
 
 

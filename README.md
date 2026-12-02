@@ -7,9 +7,12 @@ spreadsheet.
 
 Built for MikroTik RouterOS v7 hotspots: CHAP/PAP login, 64-bit volume quotas,
 rate limits, simultaneous-session limits, automatic disconnect when a user runs
-out, online payments through ZarinPal, gift and discount vouchers, tickets and
-an admin panel — all in a **68 MB** image (~15 MB compressed to pull; see
-[Image size](#image-size)).
+out, a 5-minute / 25 MB Emergency Payment Pass, online payments through
+ZarinPal, gift and discount vouchers, tickets and an admin panel — all in a
+**68 MB** image (~15 MB compressed to pull; see [Image size](#image-size)).
+FreeRADIUS is pinned to Alpine's official **3.0.27** package (3.x, CVE-2024-3596
+fix included); `tini` is PID 1; money is integer IRR throughout; billing cycles
+and coupon expiry use a pure-Python Jalali calendar in `Asia/Tehran`.
 
 > The panel is **not** a TLS terminator. Run it behind the bundled Caddy (or
 > your own nginx) container, which is included in `docker-compose.yml`.
@@ -40,9 +43,11 @@ an admin panel — all in a **68 MB** image (~15 MB compressed to pull; see
   `Port-Limit` in every Access-Accept.
 - Incremental accounting: usage is added as interim updates arrive, so old
   sessions can be archived without changing anyone's counter.
-- Automatic kick: when a subscriber reaches their quota (or is disabled), a
-  queue row is written by a SQLite trigger and a background worker sends a
-  RADIUS Disconnect through `radclient`. FreeRADIUS never blocks on it.
+- Automatic kick: a 30–60 s background thread scans open sessions, enqueues one
+  CoA `Disconnect-Request` per violation and sends it with `radclient`.
+  Accounting triggers only update the counter — FreeRADIUS never calls `radclient`
+  via `rlm_exec` and never blocks on the network. The same thread re-verifies
+  stuck ZarinPal transactions 2–20 minutes after checkout.
 - `radpostauth` audit row for every accept and reject, without storing the
   password.
 
@@ -56,6 +61,12 @@ an admin panel — all in a **68 MB** image (~15 MB compressed to pull; see
 - Redeem gift codes (extra volume) and discount codes (one-time percentage or
   fixed amount at checkout).
 - Change password, open a ticket with optional connection diagnostics, reply.
+- Full cutoff at zero quota plus an **Emergency Payment Pass**
+  (5 minutes / 25 MiB, 1M/1M, twice per Jalali day): enough to reach the portal
+  and pay; a successful payment covers any emergency MB and gives the full
+  purchased volume. Only the portal hostname is needed in the Walled Garden.
+- Prices are stored and sent as integer **Rials (IRR)**; the UI labels both
+  Rial and Toman explicitly (10 Rials = 1 Toman).
 
 **Admin panel** (`/admin`, separate password, separate session)
 
@@ -70,14 +81,19 @@ an admin panel — all in a **68 MB** image (~15 MB compressed to pull; see
 - Packages, voucher generator (gift/discount, expiry, max uses, per-user uses),
   voucher CSV export.
 - Transactions: filter, re-verify a stuck payment against the gateway.
+- Settings for the Emergency Pass (seconds, MiB, rate, daily cap) per Jalali day.
 - Tickets, audit log, online backup, upload-and-restore, backup download.
+  Downloads require fresh admin password re-confirmation (single-use, 5-minute
+  token, audited); restores validate `integrity_check` + schema in a temp file,
+  create an automatic pre-restore backup and copy tables transactionally.
 
 **Ops**
 
 - SQLite in WAL mode (`busy_timeout=5000`, `foreign_keys=ON`, `synchronous=NORMAL`).
 - Nightly online backup, pruning of `radpostauth`, archiving of closed sessions.
 - Health endpoint `/healthz`, container healthcheck, non-root service user.
-- Structured, quiet logs; one process supervises `radiusd` + portal.
+- `tini` (PID 1) reaps children; `entrypoint.sh` supervises `radiusd` and the
+  portal, forwards SIGTERM/SIGINT and escalates to SIGKILL after 5 seconds.
 
 ## Architecture
 
@@ -98,10 +114,11 @@ MikroTik ───────────────►┌──────�
 - `v_radius_check` and `v_radius_reply` are the only views FreeRADIUS reads, so
   password checks, group reply attributes and the over-quota `Auth-Type := Reject`
   all come from the same SQLite file the portal writes.
-- Two triggers on `radacct` keep `subscribers.used_bytes` exact and enqueue a
-  kick exactly once per exhausted user.
-- The kick worker is a daemon thread in the portal process; it invokes the stock
-  `radclient` binary, so no Python RADIUS library is needed.
+- Two triggers on `radacct` keep `subscribers.used_bytes` exact (low 32 bits +
+  Gigawords); they do not touch the network or the kick queue.
+- The non-daemon worker thread in the portal scans every 30 s, records a
+  heartbeat, sends CoA Disconnect via the stock `radclient`, and reconciles
+  pending payments. `tini` + `entrypoint.sh` join it on shutdown.
 
 ## Quick start (lab)
 
@@ -173,6 +190,7 @@ ones; the table lists every variable the app reads.
 | `NAS_CLIENT_CIDR` | `0.0.0.0/0` | Source CIDR allowed to send RADIUS packets. |
 | `MIKROTIK_IP` | `127.0.0.1` | Router address for Disconnect (CoA). |
 | `COA_PORT` | `3799` | Router's CoA port. |
+| `RADIUS_REQUIRE_MA` | `no` | Require Message-Authenticator; set `yes` after testing with RouterOS ≥ 7.25.2. |
 | `TRUSTED_PROXIES` | empty | CIDRs whose `X-Forwarded-For` is believed. |
 | `ADMIN_ALLOWED_CIDRS` | empty | If set, `/admin` is refused from other addresses. |
 | `DATA_DIR` | `/data` | Data directory (volume). |
@@ -194,8 +212,13 @@ ones; the table lists every variable the app reads.
 | `ZARINPAL_SANDBOX` | `1` | Use the sandbox gateway. |
 | `BACKUP_INTERVAL` | `86400` | Seconds between automatic backups. |
 | `PRUNE_DAYS` / `ARCHIVE_DAYS` | `30` / `120` | `radpostauth` retention; closed-session archive age. |
-| `WORKER_INTERVAL` | `10` | Background loop interval, seconds. |
-| `MAX_UPLOAD_MB` | `16` | Import/restore upload limit. |
+| `WORKER_INTERVAL` | `30` | Background loop interval, clamped to 30–60 seconds. |
+| `MAX_UPLOAD_MB` | `2` | Import/restore upload limit. |
+| `XLSX_MAX_ENTRIES` / `XLSX_MAX_DECOMPRESSED_MB` / `XLSX_MAX_COMPRESSION_RATIO` | `200` / `32` / `100` | Zip-bomb limits for uploads. |
+| `XLSX_MAX_ROWS` / `XLSX_MAX_COLS` / `XLSX_MAX_CELL_CHARS` | `5000` / `30` / `200` | Upload row/column/cell caps. |
+| `ADMIN_REAUTH_TTL` | `300` | Fresh-password token lifetime for backup downloads, seconds. |
+| `EMERGENCY_SECONDS` / `EMERGENCY_BYTES` | `300` / `26214400` | Emergency Payment Pass duration and byte budget (initial defaults; admins can change them in `/admin/settings`). |
+| `EMERGENCY_RATE_LIMIT` / `EMERGENCY_DAILY_LIMIT` | `1M/1M` / `2` | Pass rate limit and daily cap per Jalali day. |
 | `RADCLIENT_BIN` | auto | Path to `radclient` (found on `PATH`). |
 | `SEED_DEMO` | `0` | Seed packages and two demo users at boot. |
 
@@ -223,27 +246,28 @@ the `PLATFORMS` build arg only fills the image label.
 
 ## Image size
 
-Measured with Docker 29 on an amd64 build host, after a clean build from the
-same Dockerfile:
+Measured on an amd64 build host with Docker 29, from the same Dockerfile:
 
-| Platform | On disk (`DISK USAGE`) | Compressed (`CONTENT SIZE`) |
+| Platform | Image size (`docker image ls`) | Transfer (`docker save`) |
 | --- | --- | --- |
-| **linux/arm64** (primary target) | **68.1 MB** | 14.8 MB |
-| linux/amd64 | 59.9 MB | 14.1 MB |
+| **linux/arm64** (primary target) | **68.4 MB** | 14.9 MB |
+| linux/amd64 | 60.2 MB | 14.2 MB |
 
-`docker image ls --tree` reports both numbers: *disk usage* is the unpacked
-image on the device (what `docker image ls` traditionally showed), and
-*content size* is the compressed layer bytes a registry pull or an OCI export
-transfers. So a deployment pulls about 15 MB and occupies about 68 MB on an
-arm64 box.
+The *image size* column is Docker's uncompressed `SIZE`: it sums every layer
+without deduplicating a file that was replaced in a later layer, so it is what
+you should plan for on the host. The directory tree the running container sees
+is smaller: `du -sk /` reports 49.6 MiB (52.0 MB) on arm64 and 42.4 MiB
+(44.4 MB) on amd64, because the overlay merge shows each path once. The
+*transfer* column is the saved image archive, which is what a registry pull
+moves. So a deployment pulls about 15 MB and needs roughly 70 MB of layer
+storage, plus the SQLite database and backups in `/data`.
 
-The original target was ~70 MB. The primary arm64 image is 68.1 MB, under the
-target but not by much. On disk the main contributors are Alpine itself,
-Python 3.12 (~15 MB of standard library plus a 5.8 MB `libpython`), FreeRADIUS
-modules and configuration (~4 MB), timezone data (1.5 MB), and
-OpenSSL/SQLite. The Python standard library was pruned of `test`, `ensurepip`,
-`idlelib`, `lib2to3`, `turtledemo`, `tkinter`, `pydoc_data`, `asyncio` and
-every `__pycache__`.
+The original target was ~70 MB; the primary arm64 image is 68.4 MB, just under
+it. On disk the main contributors are Alpine itself, Python 3.12
+(~15 MB of standard library plus a 5.8 MB `libpython`), FreeRADIUS modules and
+configuration (~4 MB), timezone data (1.5 MB), and OpenSSL/SQLite. The Python
+standard library was pruned of `test`, `ensurepip`, `idlelib`, `lib2to3`,
+`turtledemo`, `tkinter`, `pydoc_data`, `asyncio` and every `__pycache__`.
 
 It is not a 20 MB `FROM scratch` image: FreeRADIUS needs its modules,
 dictionaries and OpenSSL, and the Python standard library is the web backend.
@@ -252,17 +276,22 @@ one.
 
 ## Tests
 
-Unit tests use only the standard library and a temporary database:
+Unit tests use only the standard library and a temporary database (93 tests at
+the time of writing, about 3 seconds):
 
 ```bash
 python -m unittest discover -s tests -t .
 ```
 
 They cover CHAP, 64-bit Gigawords and SQL arithmetic, incremental accounting,
-single-kick enqueueing, quota reset/rollover, archiving, xlsx/csv round-trips
-and BOM, import actions, payment idempotency (including `code 101`), discount
-math, voucher limits, CSRF/rate limits/forwarded-header trust, backup/restore
-validation, health and the main web flows.
+worker-based enforcement, quota reset/rollover in Jalali, archiving, xlsx/csv
+round-trips plus Zip/XML bombs and formula-injection escaping, import actions,
+payment idempotency (including `code 101`) and stuck-payment reconciliation,
+Emergency Pass grant/daily-limit/expiry/overshoot-free purchase math, pure-Python
+Jalali conversions, CSRF/rate limits/forwarded-header trust, admin re-auth and
+backup/restore with integrity + pre-backup checks, tini/supervision wiring,
+concurrent WAL writes with `busy_timeout=5000` between simulated `radiusd` and
+portal writers, health and the main web flows.
 
 Protocol-level checks against a **running** container (no third-party
 libraries; speak RADIUS over UDP):
@@ -290,6 +319,10 @@ update and waits for the worker to complete the queued disconnect.
 app/                 Python backend (stdlib only)
   db.py              schema, views, accounting triggers
   radius.py          CHAP, 64-bit split, radclient disconnect
+  emergency.py       Emergency Payment Pass grant, expiry, settlement
+  payments.py        ZarinPal verify, idempotent credit, reconciliation
+  jalali.py          pure-Python Shamsi calendar and billing cycles
+  xlsx.py            XLSX reader with bomb guards, safe CSV/XLSX export
   web.py, session.py HTTP router, signed cookies, CSRF
   routes_student.py  "/" portal
   routes_admin.py    "/admin" panel
@@ -317,9 +350,11 @@ docs/                RouterOS, walled garden, deployment
 - The portal binds `0.0.0.0:8080`; publish it on loopback only, behind the proxy.
 - `docker-compose.yml` sets `no-new-privileges`; services run as the `radius`
   user via `su-exec`.
-- FreeRADIUS accepts packets without `Message-Authenticator` because RouterOS
-  before 7.13 does not send one. If every router is 7.13+, set
-  `require_message_authenticator = yes` in `freeradius/clients.conf` and rebuild.
+- FreeRADIUS accepts packets without `Message-Authenticator` by default because
+  RouterOS before 7.13 does not send one. If every router is 7.13 or newer
+  (verified with 7.25.2), set `RADIUS_REQUIRE_MA=yes` and restart the container;
+  `entrypoint.sh` renders it into `clients.conf`. See
+  [the Message-Authenticator note](docs/routeros.md#1-radius-client).
 
 ## Documentation
 

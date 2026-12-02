@@ -17,6 +17,7 @@ RUN apk add --no-cache \
         freeradius-sqlite \
         freeradius-radclient \
         python3 \
+        tini=0.19.0-r3 \
         tzdata \
         ca-certificates \
         su-exec \
@@ -54,7 +55,7 @@ WORKDIR /opt/miniradius
 RUN set -eux; \
     tmp="$(mktemp -d)"; \
     cp -a /etc/raddb "$tmp/raddb"; \
-    sed -i 's|__DB_PATH__|'"$tmp"'/radius.db|; s|__RADIUS_SECRET__|build-check|; s|__NAS_CIDR__|127.0.0.1/32|' \
+    sed -i 's|__DB_PATH__|'"$tmp"'/radius.db|; s|__RADIUS_SECRET__|build-check|; s|__NAS_CIDR__|127.0.0.1/32|; s|__RADIUS_REQUIRE_MA__|no|' \
         "$tmp/raddb/clients.conf" "$tmp/raddb/mods-available/sql"; \
     chmod -R a+rX "$tmp"; chmod 777 "$tmp"; \
     radiusd -XC -d "$tmp/raddb"; \
@@ -76,4 +77,6 @@ EXPOSE 8080/tcp 1812/udp 1813/udp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1
 
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+# tini is PID 1: it reaps zombies and forwards signals to entrypoint.sh,
+# which supervises radiusd and the portal and stops both on shutdown.
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/entrypoint.sh"]

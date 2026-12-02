@@ -38,6 +38,11 @@ add service=hotspot \
   spaces, no quotes inside the secret.
 - Do **not** create local `/ip hotspot user` entries for these accounts: a local
   user takes precedence and never reaches RADIUS.
+- **BlastRADIUS / Message-Authenticator:** the image ships FreeRADIUS 3.0.27 with
+  `require_message_authenticator = no` by default (the `RADIUS_REQUIRE_MA`
+  setting). RouterOS 7.25.2 and later sign Access-Requests correctly; after
+  verifying a login against such a router, set `RADIUS_REQUIRE_MA=yes` and
+  restart the container. Older RouterOS versions do not, so keep `no` there.
 
 Accept Disconnect/CoA requests:
 
@@ -124,7 +129,12 @@ the usual culprits when clients get no address).
 | `Mikrotik-Total-Limit` | remaining bytes, low 32 bits | RouterOS counts bytes and disconnects at the limit. |
 | `Mikrotik-Total-Limit-Gigawords` | remaining bytes, high 32 bits | Makes limits above 4 GiB exact. |
 | `Port-Limit` | `user_groups.shared_users` | Maximum simultaneous sessions for the account. |
-| `Auth-Type := Reject` | user disabled or over quota | Access-Reject before the password is even checked. |
+| `Session-Timeout` | active Emergency Pass | Present only while a pass is running; `<= 300` seconds. |
+| `Auth-Type := Reject` | user disabled or fully exhausted | Access-Reject before the password is checked. A user at zero quota with an unexpired Emergency Pass, or with an unused pass left today, is still accepted by RADIUS; the portal decides whether to grant the pass. |
+
+At exactly zero quota there is **no residual speed**: the reply either carries a
+`Mikrotik-Total-Limit` of `0` with a 1M/1M rate for an active Emergency Pass, or
+`Auth-Type := Reject` when no pass is allowed.
 
 `Mikrotik-Total-Limit` is a **remaining** quota, not a total: the app subtracts
 `used_bytes` on every Access-Accept, so a new session starts with what is left.
@@ -141,19 +151,32 @@ With accounting enabled, RouterOS sends:
 - `Stop` on logout or reboot.
 
 `Mikrotik-Total-Limit` alone is enough for most users, but the server also
-enforces the quota: every accounting row updates `subscribers.used_bytes` and a
-trigger enqueues a kick when the remaining quota reaches zero. A background
-worker then sends a Disconnect-Request:
+enforces the quota: accounting rows only update `subscribers.used_bytes` (low
+32 bits plus Gigawords). FreeRADIUS never calls `radclient` and never blocks on
+the network. A background worker wakes every `WORKER_INTERVAL` seconds
+(clamped to 30–60) and does three jobs:
 
-```
-User-Name = student01
-Acct-Session-Id = 8a1f...
-```
+1. Finds open sessions of users who are disabled, over quota, or whose
+   Emergency Pass just expired, and enqueues **one** CoA `Disconnect-Request`:
 
-to `MIKROTIK_IP:3799`. RouterOS drops the session and sends an Accounting-Stop.
-The portal treats a `Disconnect-ACK` as success; if the NAS is unreachable it
-retries up to five times, then closes the session locally so the user is not
-stuck with a stale "online" row.
+   ```
+   User-Name = student01
+   Acct-Session-Id = 8a1f...
+   ```
+
+   to `MIKROTIK_IP:3799`. RouterOS drops the session and sends an
+   Accounting-Stop. The portal treats a `Disconnect-ACK` as success; a failed
+   attempt waits 60 seconds and is retried, at most three times, before the
+   kick is marked failed. Repeat violations for the same user reuse the live
+   kick instead of stacking new ones.
+2. Expires Emergency Passes whose time is up, so the next Access-Request is
+   rejected or limited again.
+3. Re-checks ZarinPal transactions that are still `pending` 2–20 minutes after
+   checkout, with the same idempotent code-100 logic as the callback.
+
+Delivered-ness: after a successful payment the worker also sends a CoA
+Disconnect so the client reconnects with the new quota and full rate instead of
+staying on the 1M/1M emergency profile.
 
 Check that this path works after deployment:
 

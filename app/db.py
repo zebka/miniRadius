@@ -17,6 +17,24 @@ from typing import Any, Iterable, Iterator, Sequence
 GIGA = 4294967296  # 2**32
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_meta (
+    version    INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS worker_status (
+    name         TEXT PRIMARY KEY,
+    last_tick    TEXT,
+    last_success TEXT,
+    last_error   TEXT NOT NULL DEFAULT '',
+    tick_count   INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS user_groups (
     id                     INTEGER PRIMARY KEY AUTOINCREMENT,
     name                   TEXT    NOT NULL UNIQUE,
@@ -24,6 +42,9 @@ CREATE TABLE IF NOT EXISTS user_groups (
     rate_limit             TEXT    NOT NULL DEFAULT '',
     shared_users           INTEGER NOT NULL DEFAULT 1,
     rollover_extra_quota   INTEGER NOT NULL DEFAULT 1,
+    -- Billing cycles are Jalali; cycle_days is kept for legacy imports.
+    cycle_anchor_jalali    TEXT    NOT NULL DEFAULT '1405-01-01',
+    cycle_months           INTEGER NOT NULL DEFAULT 1 CHECK (cycle_months > 0),
     billing_cycle_days     INTEGER NOT NULL DEFAULT 30,
     created_at             TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -35,6 +56,13 @@ CREATE TABLE IF NOT EXISTS subscribers (
     extra_quota_bytes    INTEGER NOT NULL DEFAULT 0,
     used_bytes           INTEGER NOT NULL DEFAULT 0,
     cycle_start          TEXT    NOT NULL DEFAULT (datetime('now')),
+    cycle_start_jalali   TEXT,
+    next_reset_jalali    TEXT,
+    -- Emergency Payment Pass (seconds since epoch, 0 = no pass).
+    emergency_until      INTEGER NOT NULL DEFAULT 0,
+    emergency_limit_used_bytes INTEGER NOT NULL DEFAULT 0,
+    emergency_day_jalali TEXT,
+    emergency_count_today INTEGER NOT NULL DEFAULT 0,
     enabled              INTEGER NOT NULL DEFAULT 1,
     must_change_password INTEGER NOT NULL DEFAULT 0,
     created_at           TEXT    NOT NULL DEFAULT (datetime('now')),
@@ -42,6 +70,22 @@ CREATE TABLE IF NOT EXISTS subscribers (
     note                 TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_sub_group ON subscribers(group_id);
+
+-- Full history of Emergency Payment Pass grants (authoritative live state is
+-- on subscribers, so FreeRADIUS views stay simple and fast).
+CREATE TABLE IF NOT EXISTS emergency_passes (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    username        TEXT    NOT NULL,
+    granted_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+    until_epoch     INTEGER NOT NULL,
+    limit_used_bytes INTEGER NOT NULL,
+    used_at_grant   INTEGER NOT NULL DEFAULT 0,
+    day_jalali      TEXT    NOT NULL,
+    reason          TEXT    NOT NULL DEFAULT 'quota-exhausted',
+    ended_at        TEXT,
+    end_reason      TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_emergency_user ON emergency_passes(username, id);
 
 -- ---------------------------------------------------------------- FreeRADIUS
 CREATE TABLE IF NOT EXISTS radcheck (
@@ -198,7 +242,8 @@ CREATE TABLE IF NOT EXISTS vouchers (
     gift_bytes          INTEGER NOT NULL DEFAULT 0,
     discount_percent    INTEGER NOT NULL DEFAULT 0,
     discount_amount_irr INTEGER NOT NULL DEFAULT 0,
-    expires_at          TEXT,
+    expires_at          TEXT,                -- UTC equivalent, for fast comparison
+    expires_jalali      TEXT,                -- authoritative Shamsi expiry
     max_uses            INTEGER NOT NULL DEFAULT 0,
     per_user_uses       INTEGER NOT NULL DEFAULT 1,
     used_count          INTEGER NOT NULL DEFAULT 0,
@@ -253,6 +298,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
     action     TEXT    NOT NULL,
     target     TEXT    NOT NULL DEFAULT '',
     detail     TEXT    NOT NULL DEFAULT '',
+    result     TEXT    NOT NULL DEFAULT 'ok' CHECK (result IN ('ok','denied')),
     ip         TEXT    NOT NULL DEFAULT '',
     created_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -263,21 +309,60 @@ CREATE TABLE IF NOT EXISTS kicks (
     username      TEXT    NOT NULL,
     acctsessionid TEXT    NOT NULL DEFAULT '',
     reason        TEXT    NOT NULL DEFAULT 'quota',
+    -- state is the state machine; done is the open/closed flag used by the
+    -- supervisor loop (1 == pending/sent/acked/failed/expired terminal).
+    state         TEXT    NOT NULL DEFAULT 'pending'
+                  CHECK (state IN ('pending','sent','acked','failed','expired')),
     done          INTEGER NOT NULL DEFAULT 0,
     attempts      INTEGER NOT NULL DEFAULT 0,
     last_error    TEXT    NOT NULL DEFAULT '',
+    last_attempt_at TEXT,
     created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
     finished_at   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_kicks_open ON kicks(done, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_kicks_live ON kicks(username) WHERE done = 0;
 
-CREATE TABLE IF NOT EXISTS settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL DEFAULT ''
+CREATE TABLE IF NOT EXISTS admin_reauth_tokens (
+    token_hash       TEXT PRIMARY KEY,
+    admin_id         INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+    session_sid_hash TEXT NOT NULL,
+    ip               TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at       TEXT NOT NULL,
+    used_at          TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_reauth_expiry ON admin_reauth_tokens(expires_at);
+
+CREATE TABLE IF NOT EXISTS backups (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT    NOT NULL UNIQUE,
+    path       TEXT    NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0 CHECK (size_bytes >= 0),
+    sha256     TEXT    NOT NULL DEFAULT '',
+    kind       TEXT    NOT NULL DEFAULT 'scheduled'
+               CHECK (kind IN ('scheduled','pre-restore','manual')),
+    created_by TEXT    NOT NULL DEFAULT '',
+    created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS restores (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_path           TEXT    NOT NULL DEFAULT '',
+    pre_restore_backup_id INTEGER REFERENCES backups(id),
+    integrity_check       TEXT    NOT NULL DEFAULT '',
+    schema_check          TEXT    NOT NULL DEFAULT '',
+    status                TEXT    NOT NULL CHECK (status IN ('validated','completed','failed')),
+    error                 TEXT    NOT NULL DEFAULT '',
+    created_by            TEXT    NOT NULL DEFAULT '',
+    ip                    TEXT    NOT NULL DEFAULT '',
+    created_at            TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
 -- ---------------------------------------------------------------- Views used
 -- by FreeRADIUS. rlm_sql expects (id, username, attribute, value, op).
+-- An active Emergency Payment Pass is the ONLY way a zero-quota user may still
+-- authenticate; it never applies to disabled accounts.
 CREATE VIEW IF NOT EXISTS v_radius_check AS
 SELECT ROW_NUMBER() OVER (ORDER BY username, attribute) AS id,
        username, attribute, value, op
@@ -286,36 +371,60 @@ FROM (
       FROM radcheck
      WHERE attribute = 'Cleartext-Password'
     UNION ALL
-    SELECT username, 'Auth-Type', ':=', 'Reject'
-      FROM subscribers
-     WHERE enabled = 0
-        OR used_bytes >= base_quota_bytes + extra_quota_bytes
+    SELECT s.username, 'Auth-Type', ':=', 'Reject'
+      FROM subscribers s
+     WHERE (s.enabled = 0
+            OR s.used_bytes >= s.base_quota_bytes + s.extra_quota_bytes)
+       AND NOT (s.enabled = 1
+                AND s.emergency_until > CAST(unixepoch() AS INTEGER)
+                AND s.used_bytes < s.emergency_limit_used_bytes)
 );
 
 CREATE VIEW IF NOT EXISTS v_radius_reply AS
+WITH limits AS (
+    SELECT s.username,
+           g.shared_users,
+           CASE WHEN s.enabled = 1
+                     AND s.emergency_until > CAST(unixepoch() AS INTEGER)
+                     AND s.used_bytes < s.emergency_limit_used_bytes
+                THEN MAX(0, s.emergency_limit_used_bytes - s.used_bytes)
+                ELSE MAX(0, s.base_quota_bytes + s.extra_quota_bytes - s.used_bytes)
+           END AS remaining,
+           CASE WHEN s.enabled = 1
+                     AND s.emergency_until > CAST(unixepoch() AS INTEGER)
+                     AND s.used_bytes < s.emergency_limit_used_bytes
+                THEN CAST(MIN(300, MAX(0, s.emergency_until - unixepoch())) AS TEXT)
+           END AS session_timeout,
+           CASE WHEN s.enabled = 1
+                     AND s.emergency_until > CAST(unixepoch() AS INTEGER)
+                     AND s.used_bytes < s.emergency_limit_used_bytes
+                THEN COALESCE((SELECT value FROM settings WHERE key = 'emergency_rate_limit'), '1M/1M')
+                ELSE g.rate_limit END AS rate_limit
+      FROM subscribers s JOIN user_groups g ON g.id = s.group_id
+)
 SELECT ROW_NUMBER() OVER (ORDER BY username, attribute) AS id,
        username, attribute, value, op
 FROM (
-    SELECT s.username,
-           'Mikrotik-Rate-Limit' AS attribute, ':=' AS op,
-           g.rate_limit AS value
-      FROM subscribers s JOIN user_groups g ON g.id = s.group_id
-     WHERE g.rate_limit <> ''
+    SELECT username, 'Mikrotik-Rate-Limit' AS attribute, ':=' AS op, rate_limit AS value
+      FROM limits WHERE rate_limit <> ''
     UNION ALL
-    SELECT s.username, 'Port-Limit', ':=', CAST(g.shared_users AS TEXT)
-      FROM subscribers s JOIN user_groups g ON g.id = s.group_id
+    SELECT username, 'Port-Limit', ':=', CAST(shared_users AS TEXT)
+      FROM limits
     UNION ALL
-    SELECT s.username, 'Mikrotik-Total-Limit', ':=',
-           CAST(MAX(0, s.base_quota_bytes + s.extra_quota_bytes - s.used_bytes) % 4294967296 AS TEXT)
-      FROM subscribers s
+    SELECT username, 'Mikrotik-Total-Limit', ':=',
+           CAST(remaining % 4294967296 AS TEXT) FROM limits
     UNION ALL
-    SELECT s.username, 'Mikrotik-Total-Limit-Gigawords', ':=',
-           CAST(MAX(0, s.base_quota_bytes + s.extra_quota_bytes - s.used_bytes) / 4294967296 AS TEXT)
-      FROM subscribers s
+    SELECT username, 'Mikrotik-Total-Limit-Gigawords', ':=',
+           CAST(remaining / 4294967296 AS TEXT) FROM limits
+    UNION ALL
+    SELECT username, 'Session-Timeout', ':=', session_timeout
+      FROM limits WHERE session_timeout IS NOT NULL
 );
 
 -- Accounting is incremental: each interim update adds only the delta, so old
 -- sessions can be archived without ever changing the subscriber's counter.
+-- Enforcement is never done here: the 30s worker scans open sessions and
+-- sends the CoA Disconnect-Request outside FreeRADIUS.
 CREATE TRIGGER IF NOT EXISTS trg_radacct_ai AFTER INSERT ON radacct
 WHEN NEW.username <> ''
 BEGIN
@@ -326,13 +435,6 @@ BEGIN
            updated_at = datetime('now')
      WHERE username = NEW.username;
 
-    INSERT INTO kicks (username, acctsessionid, reason)
-    SELECT s.username, NEW.acctsessionid,
-           CASE WHEN s.enabled = 0 THEN 'disabled' ELSE 'quota-exhausted' END
-      FROM subscribers s
-     WHERE s.username = NEW.username
-       AND (s.enabled = 0 OR s.used_bytes >= s.base_quota_bytes + s.extra_quota_bytes)
-       AND NOT EXISTS (SELECT 1 FROM kicks k WHERE k.username = s.username AND k.done = 0);
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_radacct_au AFTER UPDATE ON radacct
@@ -347,14 +449,6 @@ BEGIN
            updated_at = datetime('now')
      WHERE username = NEW.username;
 
-    INSERT INTO kicks (username, acctsessionid, reason)
-    SELECT s.username, NEW.acctsessionid,
-           CASE WHEN s.enabled = 0 THEN 'disabled' ELSE 'quota-exhausted' END
-      FROM subscribers s
-     WHERE NEW.acctstoptime IS NULL
-       AND s.username = NEW.username
-       AND (s.enabled = 0 OR s.used_bytes >= s.base_quota_bytes + s.extra_quota_bytes)
-       AND NOT EXISTS (SELECT 1 FROM kicks k WHERE k.username = s.username AND k.done = 0);
 END;
 """
 
@@ -423,6 +517,16 @@ def ex(conn: sqlite3.Connection, sql: str, args: Sequence[Any] = ()) -> int:
     return conn.execute(sql, tuple(args)).rowcount
 
 
+SCHEMA_VERSION = 2
+
+EMERGENCY_DEFAULTS = {
+    "emergency_seconds": "300",
+    "emergency_bytes": str(25 * 1024 * 1024),
+    "emergency_rate_limit": "1M/1M",
+    "emergency_daily_limit": "2",
+}
+
+
 def init_db(db_path: str, default_group: str = "default",
             default_monthly_bytes: int = 0, default_rate_limit: str = "5M/5M",
             cycle_days: int = 30) -> None:
@@ -432,7 +536,61 @@ def init_db(db_path: str, default_group: str = "default",
     conn = connect(db_path)
     try:
         conn.execute("PRAGMA journal_mode = WAL")
+        # Recreate derived objects: CREATE ... IF NOT EXISTS silently keeps old
+        # definitions when upgrading an existing /data volume.
+        for name in ("v_radius_check", "v_radius_reply"):
+            conn.execute(f"DROP VIEW IF EXISTS {name}")
+        for name in ("trg_radacct_ai", "trg_radacct_au"):
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
         conn.executescript(SCHEMA)
+
+        # Forward migrations for databases created by older versions.
+        sub_cols = {row[1] for row in conn.execute("PRAGMA table_info(subscribers)")}
+        for column, ddl in (
+            ("cycle_start_jalali", "TEXT"),
+            ("next_reset_jalali", "TEXT"),
+            ("emergency_until", "INTEGER NOT NULL DEFAULT 0"),
+            ("emergency_limit_used_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ("emergency_day_jalali", "TEXT"),
+            ("emergency_count_today", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in sub_cols:
+                conn.execute(f"ALTER TABLE subscribers ADD COLUMN {column} {ddl}")
+        audit_cols = {row[1] for row in conn.execute("PRAGMA table_info(audit_log)")}
+        if "result" not in audit_cols:
+            conn.execute("ALTER TABLE audit_log ADD COLUMN result TEXT NOT NULL DEFAULT 'ok'")
+        group_cols = {row[1] for row in conn.execute("PRAGMA table_info(user_groups)")}
+        for column, ddl in (
+            ("cycle_anchor_jalali", "TEXT NOT NULL DEFAULT '1405-01-01'"),
+            ("cycle_months", "INTEGER NOT NULL DEFAULT 1"),
+        ):
+            if column not in group_cols:
+                conn.execute(f"ALTER TABLE user_groups ADD COLUMN {column} {ddl}")
+        voucher_cols = {row[1] for row in conn.execute("PRAGMA table_info(vouchers)")}
+        if "expires_jalali" not in voucher_cols:
+            conn.execute("ALTER TABLE vouchers ADD COLUMN expires_jalali TEXT")
+            from . import jalali
+            for row in conn.execute(
+                    "SELECT id, expires_at FROM vouchers WHERE expires_jalali IS NULL "
+                    "AND expires_at IS NOT NULL AND expires_at <> ''"):
+                try:
+                    gy, gm, gd = (int(part) for part in row["expires_at"][:10].split("-"))
+                    day = jalali.format_jalali(jalali.gregorian_to_jalali(gy, gm, gd))
+                except (ValueError, IndexError):
+                    continue
+                conn.execute("UPDATE vouchers SET expires_jalali = ? WHERE id = ?",
+                             (day, row["id"]))
+        kick_cols = {row[1] for row in conn.execute("PRAGMA table_info(kicks)")}
+        if "state" not in kick_cols:
+            conn.execute(
+                "ALTER TABLE kicks ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'"
+            )
+            conn.execute(
+                "UPDATE kicks SET state = CASE WHEN done = 1 THEN 'acked' ELSE 'pending' END"
+            )
+        if "last_attempt_at" not in kick_cols:
+            conn.execute("ALTER TABLE kicks ADD COLUMN last_attempt_at TEXT")
+
         with transaction(conn):
             conn.execute(
                 """INSERT OR IGNORE INTO user_groups
@@ -441,6 +599,14 @@ def init_db(db_path: str, default_group: str = "default",
                    VALUES (?, ?, ?, 1, 1, ?)""",
                 (default_group, default_monthly_bytes, default_rate_limit, cycle_days),
             )
+            for key, value in EMERGENCY_DEFAULTS.items():
+                conn.execute(
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
+            conn.execute(
+                "INSERT OR REPLACE INTO schema_meta (version, applied_at) VALUES (?, datetime('now'))",
+                (SCHEMA_VERSION,))
+            conn.execute(
+                "INSERT OR IGNORE INTO worker_status (name) VALUES ('kicker')")
     finally:
         conn.close()
 
@@ -496,21 +662,29 @@ def set_password(conn: sqlite3.Connection, username: str, password: str) -> None
 def create_user(conn: sqlite3.Connection, username: str, password: str,
                 group: str = "default", base_bytes: int | None = None,
                 must_change: bool = False, note: str = "") -> None:
+    from . import jalali
+
     gid = group_id_for(conn, group)
-    grp = q1(conn, "SELECT default_monthly_bytes, billing_cycle_days FROM user_groups WHERE id = ?", (gid,))
+    grp = q1(conn, "SELECT default_monthly_bytes, cycle_months FROM user_groups WHERE id = ?", (gid,))
     quota = grp["default_monthly_bytes"] if base_bytes is None else base_bytes
+    today = jalali.today_jalali()
+    next_reset = jalali.add_jalali_months(today, int(grp["cycle_months"] or 1))
     with transaction(conn):
         conn.execute(
             """INSERT INTO subscribers (username, group_id, base_quota_bytes,
                                         extra_quota_bytes, used_bytes, cycle_start,
+                                        cycle_start_jalali, next_reset_jalali,
                                         enabled, must_change_password, note)
-               VALUES (?, ?, ?, 0, 0, datetime('now'), 1, ?, ?)
+               VALUES (?, ?, ?, 0, 0, datetime('now'), ?, ?, 1, ?, ?)
                ON CONFLICT(username) DO UPDATE SET
                    group_id = excluded.group_id,
                    base_quota_bytes = excluded.base_quota_bytes,
+                   cycle_start_jalali = excluded.cycle_start_jalali,
+                   next_reset_jalali = excluded.next_reset_jalali,
                    enabled = 1,
                    note = excluded.note""",
-            (username, gid, int(quota), 1 if must_change else 0, note),
+            (username, gid, int(quota), today, next_reset,
+             1 if must_change else 0, note),
         )
         conn.execute("DELETE FROM radusergroup WHERE username = ?", (username,))
         conn.execute(
@@ -571,10 +745,10 @@ def enqueue_kick(conn: sqlite3.Connection, username: str, reason: str = "manual"
     created = 0
     for sid in sessions:
         created += conn.execute(
-            """INSERT INTO kicks (username, acctsessionid, reason)
-               SELECT ?, ?, ? WHERE NOT EXISTS (
-                   SELECT 1 FROM kicks WHERE username = ? AND acctsessionid = ? AND done = 0)""",
-            (username, sid, reason, username, sid),
+            """INSERT INTO kicks (username, acctsessionid, reason, state)
+               SELECT ?, ?, ?, 'pending' WHERE NOT EXISTS (
+                   SELECT 1 FROM kicks WHERE username = ? AND done = 0)""",
+            (username, sid, reason, username),
         ).rowcount
     return created
 
@@ -593,11 +767,12 @@ def open_sessions(conn: sqlite3.Connection, username: str) -> list[sqlite3.Row]:
 
 
 def add_audit(conn: sqlite3.Connection, admin: str, action: str, target: str = "",
-              detail: Any = None, ip: str = "") -> None:
+               detail: Any = None, ip: str = "", result: str = "ok") -> None:
     payload = json.dumps(detail, ensure_ascii=False) if detail is not None else ""
     conn.execute(
-        "INSERT INTO audit_log (admin, action, target, detail, ip) VALUES (?, ?, ?, ?, ?)",
-        (admin, action, target, payload, ip),
+        "INSERT INTO audit_log (admin, action, target, detail, result, ip) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (admin, action, target, payload, result, ip),
     )
 
 

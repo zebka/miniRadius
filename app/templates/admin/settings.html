@@ -1,0 +1,26 @@
+<h1>تنظیمات دسترسی موقت پرداخت</h1>
+<p class="muted">مقادیر زیر بلافاصله در <span class="mono">settings</span> ذخیره و توسط ویوهای RADIUS و ترد enforcement استفاده میشوند.</p>
+
+<section class="card">
+  <form method="post" action="/admin/settings">
+    <input type="hidden" name="_csrf" value="{{csrf}}">
+    <div class="grid grid-2">
+      <div class="field"><label for="seconds">مدت دسترسی (ثانیه، حداکثر {{max_seconds}})</label>
+        <input id="seconds" name="seconds" inputmode="numeric" value="{{seconds}}" required></div>
+      <div class="field"><label for="megabytes">سقف حجم (مگابایت، حداکثر {{max_mb}})</label>
+        <input id="megabytes" name="megabytes" inputmode="numeric" value="{{megabytes}}" required></div>
+      <div class="field"><label for="rate">محدودیت سرعت هنگام دسترسی موقت</label>
+        <input id="rate" name="rate" dir="ltr" value="{{rate}}" placeholder="1M/1M" required></div>
+      <div class="field"><label for="daily">سقف تعداد در هر روز شمسی (حداکثر {{max_daily}})</label>
+        <input id="daily" name="daily" inputmode="numeric" value="{{daily}}" required></div>
+    </div>
+    <button class="btn" type="submit" style="margin-top:1rem">ذخیره تنظیمات</button>
+  </form>
+</section>
+
+<section class="card card-soft" style="margin-top:1rem">
+  <h2>توضیح</h2>
+  <p>زمانی که حجم دانشجو به صفر میرسد، اتصال کاملاً قطع میشود. تنها نام میزبان پورتال دانشجو در Walled Garden روتِر قرار میگیرد.
+     دانشجو میتواند با دادهٔ همراه (گوشی) پرداخت کند یا یک بار موقت ۵ دقیقه / ۲۵ مگابایت بگیرد تا پرداخت را در پورتال تمام کند.</p>
+  <p class="muted">تاریخها بر اساس تقویم شمسی (Asia/Tehran) محاسبه میشوند و مبالغ همیشه به ریال (IRR) ذخیره میشوند.</p>
+</section>

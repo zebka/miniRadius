@@ -67,6 +67,7 @@ class Config:
     checkout_limit: int
     checkout_window: int
     radius_secret: str
+    require_ma: bool
     nas_ip: str
     coa_port: int
     radclient_bin: str
@@ -83,6 +84,17 @@ class Config:
     archive_days: int
     worker_interval: int
     max_upload_bytes: int
+    xlsx_max_entries: int
+    xlsx_max_decompressed: int
+    xlsx_compression_ratio: int
+    xlsx_max_rows: int
+    xlsx_max_cols: int
+    xlsx_max_cell_chars: int
+    reauth_ttl: int
+    emergency_seconds: int
+    emergency_bytes: int
+    emergency_rate_limit: str
+    emergency_daily_limit: int
     default_password: str
     extras: dict = field(default_factory=dict)
 
@@ -144,6 +156,7 @@ def load() -> Config:
         checkout_limit=_number("CHECKOUT_RATE_LIMIT", 10),
         checkout_window=_number("CHECKOUT_RATE_WINDOW", 600),
         radius_secret=_raw("RADIUS_SECRET", "testing123"),
+        require_ma=_flag("RADIUS_REQUIRE_MA", False),
         nas_ip=_raw("MIKROTIK_IP", "127.0.0.1"),
         coa_port=_number("COA_PORT", 3799),
         radclient_bin=radclient,
@@ -158,7 +171,19 @@ def load() -> Config:
         backup_interval=_number("BACKUP_INTERVAL", 24 * 3600),
         prune_days=_number("PRUNE_DAYS", 30),
         archive_days=_number("ARCHIVE_DAYS", 120),
-        worker_interval=_number("WORKER_INTERVAL", 10),
-        max_upload_bytes=_number("MAX_UPLOAD_MB", 16) * 1024**2,
+        # Enforcement cadence is deliberately bounded to 30-60 seconds.
+        worker_interval=min(60, max(30, _number("WORKER_INTERVAL", 30))),
+        max_upload_bytes=_number("MAX_UPLOAD_MB", 2) * 1024**2,
+        xlsx_max_entries=_number("XLSX_MAX_ENTRIES", 200),
+        xlsx_max_decompressed=_number("XLSX_MAX_DECOMPRESSED_MB", 32) * 1024**2,
+        xlsx_compression_ratio=_number("XLSX_MAX_COMPRESSION_RATIO", 100),
+        xlsx_max_rows=_number("XLSX_MAX_ROWS", 5000),
+        xlsx_max_cols=_number("XLSX_MAX_COLS", 30),
+        xlsx_max_cell_chars=_number("XLSX_MAX_CELL_CHARS", 200),
+        reauth_ttl=_number("ADMIN_REAUTH_TTL", 300),
+        emergency_seconds=min(300, max(1, _number("EMERGENCY_SECONDS", 300))),
+        emergency_bytes=max(0, _number("EMERGENCY_BYTES", 25 * 1024**2)),
+        emergency_rate_limit=_raw("EMERGENCY_RATE_LIMIT", "1M/1M"),
+        emergency_daily_limit=max(0, _number("EMERGENCY_DAILY_LIMIT", 2)),
         default_password=_raw("DEFAULT_USER_PASSWORD", "changeme"),
     )

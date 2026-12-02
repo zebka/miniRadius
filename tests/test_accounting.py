@@ -48,14 +48,18 @@ class AccountingTest(unittest.TestCase):
         self.interim(row, 1000, 1000, igw=2)
         self.assertEqual(self.used(), 2 * 2**32 + 2000)
 
-    def test_exhaustion_enqueues_kick_once(self):
+    def test_exhaustion_is_enforced_by_worker_not_triggers(self):
         row = self.session(ino=0)
         self.interim(row, 0, 0, igw=11)  # 11 GiB > 10 GiB base
+        # Accounting triggers must NOT call radclient or enqueue kicks.
+        self.assertEqual(len(db.q(self.conn, "SELECT * FROM kicks WHERE username='ali'")), 0)
+        worker.enforce(self.conn)  # the 30s scan, called directly in tests
         kicks = db.q(self.conn, "SELECT * FROM kicks WHERE username='ali' AND done=0")
         self.assertEqual(len(kicks), 1)
         self.assertEqual(kicks[0]["reason"], "quota-exhausted")
-        # a second interim must not duplicate the pending kick
-        self.interim(row, 1024, 0, igw=11)
+        self.assertEqual(kicks[0]["state"], "pending")
+        # repeated scans must not duplicate the pending kick
+        worker.enforce(self.conn)
         self.assertEqual(len(db.q(self.conn, "SELECT * FROM kicks WHERE done=0")), 1)
 
     def test_disabled_user_is_rejected_by_radius_view(self):
@@ -107,9 +111,12 @@ class AccountingTest(unittest.TestCase):
         self.session(sid="s1")
         self.session(sid="s2")
         self.assertEqual(len(db.open_sessions(self.conn, "ali")), 2)
+        # One live kick per user: two open sessions produce a single Disconnect
+        # request that drops all of that user's sessions at the NAS.
         created = db.enqueue_kick(self.conn, "ali", reason="manual")
-        self.assertEqual(created, 2)
+        self.assertEqual(created, 1)
         self.assertEqual(db.enqueue_kick(self.conn, "ali", reason="manual"), 0)
+        self.assertEqual(db.scalar(self.conn, "SELECT COUNT(*) FROM kicks"), 1)
 
 
 class ImportUnitTest(unittest.TestCase):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 import logging
 
-from . import db, fmt, pages, payments, session, tickets, vouchers, web
+from . import db, emergency, fmt, pages, payments, session, tickets, vouchers, web
 from .render import Safe, esc, options, render, table
 from .security import (normalize_code, normalize_text, password_problem,
                        safe_next)
@@ -28,6 +28,7 @@ def build_router() -> web.Router:
     router.add("GET", r"/password", password_form)
     router.add("POST", r"/password", password_submit)
     router.add("POST", r"/kick", kick)
+    router.add("POST", r"/emergency", emergency_grant)
     router.add("GET", r"/tickets", ticket_list)
     router.add("GET", r"/tickets/new", ticket_new_form)
     router.add("POST", r"/tickets/new", ticket_new_submit)
@@ -60,7 +61,7 @@ def _tx_table(rows) -> Safe:
             fmt.fa_date(t["created_at"]),
             t["package_name"],
             fmt.human_bytes(t["bytes"]),
-            f'{fmt.money(t["amount_irr"])} ریال',
+            esc(fmt.money_label(t["amount_irr"])),
             Safe(f'<span class="badge badge-{tone}">{esc(fmt.status_fa(t["status"]))}</span>'),
             t["ref_id"] or "-",
         ])
@@ -100,10 +101,39 @@ def dashboard(req, app):
     if sub["must_change_password"]:
         must_change = ('<div class="notice notice-warn">رمز شما هنوز تغییر نکرده است. '
                        '<a href="/password">همین حالا رمز را تغییر دهید</a>.</div>')
+    emergency_panel = ""
+    if sub["enabled"] and int(sub["remaining_bytes"]) <= 0:
+        limits = emergency.settings_snapshot(conn, app.cfg)
+        csrf = session.csrf_for(app.cfg, payload)
+        seconds = fmt.fa_digits(emergency.seconds_left(sub))
+        megabytes = fmt.fa_digits(round(limits["emergency_bytes"] / 1024**2))
+        days = fmt.fa_digits(limits["emergency_daily_limit"])
+        used_today = fmt.fa_digits(sub["emergency_count_today"] or 0)
+        if emergency.active(sub):
+            panel = (
+                '<h2>دسترسی موقت پرداخت فعال</h2>'
+                f'<p class="muted">{seconds} ثانیه و '
+                f'{fmt.human_bytes(emergency.remaining_bytes(sub))} باقی مانده است. '
+                'پس از پرداخت، اتصال شما با سرعت کامل و حجم خریداری‌شده راهاندازی میشود.</p>'
+                '<div class="row"><a class="btn" href="/buy">پرداخت و خرید حجم</a>'
+                '<a class="btn btn-secondary" href="/tickets/new">راهنمایی پرداخت</a></div>')
+        else:
+            panel = (
+                '<h2>حجم شما تمام شده است</h2>'
+                '<p class="muted">برای پرداخت میتوانید از گوشی و اینترنت همراه خود استفاده کنید، '
+                f'یا {megabytes} مگابایت / {seconds} ثانیه دسترسی موقت به همین پورتال بگیرید '
+                f'(تا {days} بار در روز شمسی؛ امروز {used_today} بار استفاده شده است).</p>'
+                '<div class="row"><a class="btn" href="/buy">پرداخت با گوشی / داده همراه</a>'
+                '<form method="post" action="/emergency" class="inline">'
+                f'<input type="hidden" name="_csrf" value="{esc(csrf)}">'
+                '<button class="btn btn-secondary" type="submit">'
+                'دریافت دسترسی موقت پرداخت (۵ دقیقه / ۲۵ مگابایت)</button></form></div>')
+        emergency_panel = render("student/emergency.html", panel=Safe(panel))
     content = render(
         "student/dashboard.html",
         usage=pages.usage_card(sub),
         must_change=must_change,
+        emergency=Safe(emergency_panel),
         sessions=pages.session_rows(sessions, session.csrf_for(app.cfg, payload)),
         username=esc(sub["username"]),
         status_text=esc("فعال" if sub["enabled"] else "غیرفعال"),
@@ -195,7 +225,7 @@ def _package_options(packages) -> Safe:
             f'<input type="radio" name="package" value="{p["id"]}" required>'
             f'<span class="grow"><strong>{esc(p["name"])}</strong><br>'
             f'<small class="muted">{fmt.human_bytes(p["bytes"])}</small></span>'
-            f'<span class="price">{fmt.money(p["price_irr"])} ریال</span></label>')
+            f'<span class="price">{esc(fmt.money_label(p["price_irr"]))}</span></label>')
     return Safe("".join(parts))
 
 
@@ -357,6 +387,15 @@ def kick(req, app):
         db.enqueue_kick(conn, sub["username"], reason="user", acctsessionid=sid)
         return pages.redirect_with("/", "درخواست قطع اتصال ثبت شد.")
     return pages.redirect_with("/", "نشست فعال پیدا نشد.", ok=False)
+
+
+# ------------------------------------------------------------------- emergency
+def emergency_grant(req, app):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    session.check_csrf(app.cfg, req, payload)
+    ok, message = emergency.grant(conn, sub["username"], app.cfg)
+    return pages.redirect_with("/", message, ok=ok)
 
 
 # ---------------------------------------------------------------------- tickets

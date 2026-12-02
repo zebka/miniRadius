@@ -17,7 +17,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import db
+from . import db, emergency, vouchers
 
 log = logging.getLogger("miniradius.payments")
 
@@ -46,7 +46,7 @@ def _voucher_usable(conn, voucher, username: str, amount_irr: int) -> tuple[bool
         return False, "این کد برای تخفیف خرید نیست.", 0
     if not voucher["enabled"]:
         return False, "این کد غیرفعال است.", 0
-    if voucher["expires_at"] and voucher["expires_at"] < db.utc_now():
+    if vouchers.expired(voucher):
         return False, "این کد منقضی شده است.", 0
     if voucher["max_uses"] and voucher["used_count"] >= voucher["max_uses"]:
         return False, "ظرفیت استفاده از این کد تکمیل شده است.", 0
@@ -192,15 +192,14 @@ def verify_and_credit(conn, gateway, authority: str, psp_status: str = "OK") -> 
 
 
 def _credit(conn, txn_id: int, username: str, volume: int, voucher_id: int | None) -> int:
-    """Add paid volume to extra_quota_bytes and wake the NAS. Caller owns txn."""
-    updated = conn.execute(
-        """UPDATE subscribers
-              SET extra_quota_bytes = extra_quota_bytes + ?,
-                  enabled = 1,
-                  updated_at = datetime('now')
-            WHERE username = ?""",
-        (max(0, int(volume)), username)).rowcount
-    if updated != 1:
+    """Add paid volume, clear any Emergency Pass and wake the NAS.
+
+    Any MB consumed during an emergency pass that pushed usage past the old
+    quota is covered by this purchase, so the new package is never reduced.
+    Caller owns the write transaction.
+    """
+    credited = emergency.settle_payment(conn, username, volume)
+    if not credited and db.get_subscriber(conn, username) is None:
         log.error("credit failed: no subscriber %s for txn %s", username, txn_id)
         return 0
 
@@ -212,8 +211,8 @@ def _credit(conn, txn_id: int, username: str, volume: int, voucher_id: int | Non
 
     # If the student still holds an open session (e.g. a bonus purchase while
     # online), kick it so the next Access-Request carries the new Total-Limit.
-    db.enqueue_kick(conn, username, reason="quota-credit")
-    return max(0, int(volume))
+    db.enqueue_kick(conn, username, reason="payment-credit")
+    return credited
 
 
 def recheck_stuck(conn, gateway, txn_id: int) -> VerifyOutcome:
@@ -221,3 +220,36 @@ def recheck_stuck(conn, gateway, txn_id: int) -> VerifyOutcome:
     if not txn or not txn["authority"]:
         return VerifyOutcome("failed", "این تراکنش مرجع پرداخت ندارد.")
     return verify_and_credit(conn, gateway, txn["authority"], "OK")
+
+
+def reconcile_pending(conn, gateway, min_age: int = 120, max_age: int = 1200,
+                      limit: int = 10) -> dict[str, int]:
+    """Re-verify recent transactions whose callback never reached the portal.
+
+    Uses exactly the same BEGIN IMMEDIATE + code==100 path as the callback, so a
+    dropped connection cannot cause a double credit or a missed purchase.
+    """
+    stats = {"checked": 0, "paid": 0, "failed": 0}
+    if gateway is None:
+        return stats
+    rows = db.q(
+        conn,
+        """SELECT id, authority FROM transactions
+            WHERE authority IS NOT NULL AND authority <> ''
+              AND status IN ('pending','awaiting_payment')
+              AND created_at <= datetime('now', ?)
+              AND created_at >= datetime('now', ?)
+            ORDER BY id LIMIT ?""",
+        (f"-{int(min_age)} seconds", f"-{int(max_age)} seconds", int(limit)))
+    for row in rows:
+        stats["checked"] += 1
+        try:
+            outcome = verify_and_credit(conn, gateway, row["authority"], "OK")
+        except Exception:  # pragma: no cover - gateway/network errors
+            log.exception("reconcile failed for txn %s", row["id"])
+            continue
+        if outcome.kind == "paid":
+            stats["paid"] += 1
+        elif outcome.kind in ("failed", "canceled"):
+            stats["failed"] += 1
+    return stats
