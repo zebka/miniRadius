@@ -1,0 +1,26 @@
+# Shell scripts and container files must keep LF, even when the repository is
+# checked out on Windows: they run inside Alpine.
+* text=auto eol=lf
+
+*.sh        text eol=lf
+Dockerfile  text eol=lf
+*.conf      text eol=lf
+*.caddy     text eol=lf
+Caddyfile   text eol=lf
+*.py        text eol=lf
+*.html      text eol=lf
+*.css       text eol=lf
+*.js        text eol=lf
+*.md        text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.example   text eol=lf
+
+# Binary assets (none today, kept for future screenshots).
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.db binary

@@ -1,0 +1,68 @@
+<h1>کاربر: <span class="mono">{{username}}</span></h1>
+
+<div class="grid grid-2">
+  <section class="card">
+    <h2>ویرایش حساب</h2>
+    <form method="post" action="/admin/users/{{username}}">
+      <input type="hidden" name="_csrf" value="{{csrf}}">
+      <div class="field"><label for="group">گروه</label><select id="group" name="group">{{groups}}</select></div>
+      <div class="field"><label for="base">حجم ماهانه (GB)</label>
+        <input id="base" name="base_gb" type="number" step="0.01" min="0" value="{{base_gb}}"></div>
+      <div class="field"><label for="extra">حجم اضافه خریداری‌شده (GB)</label>
+        <input id="extra" name="extra_gb" type="number" step="0.01" min="0" value="{{extra_gb}}"></div>
+      <div class="field"><label for="note">توضیح</label><input id="note" name="note" value="{{note}}" maxlength="300"></div>
+      <label style="display:flex;gap:.5rem;align-items:center;color:var(--text)">
+        <input type="checkbox" name="enabled" value="1" {{enabled_checked}} style="width:auto;min-height:auto"> فعال
+      </label>
+      <label style="display:flex;gap:.5rem;align-items:center;color:var(--text);margin:.4rem 0">
+        <input type="checkbox" name="must_change" value="1" {{must_change_checked}} style="width:auto;min-height:auto"> الزام تغییر رمز در ورود بعدی
+      </label>
+      <div class="row" style="margin-top:.9rem">
+        <button class="btn" type="submit">ذخیره</button>
+        <button class="btn btn-secondary" type="submit" name="reset_usage" value="1"
+                data-confirm="حجم مصرف‌شده صفر می‌شود (حجم خریداری‌شده طبق تنظیم گروه حفظ یا پاک می‌شود). ادامه؟">بازنشانی دوره</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>تغییر رمز</h2>
+    <form method="post" action="/admin/users/{{username}}">
+      <input type="hidden" name="_csrf" value="{{csrf}}">
+      <input type="hidden" name="action" value="password">
+      <div class="field"><label for="password">رمز جدید</label>
+        <input id="password" name="password" type="text" minlength="6" required></div>
+      <button class="btn" type="submit">ثبت رمز</button>
+    </form>
+    <hr style="border:0;border-top:1px solid var(--line);margin:1rem 0">
+    <h3>وضعیت</h3>
+    <dl class="kv">
+      <dt>حجم کل</dt><dd>{{quota}}</dd>
+      <dt>مصرف</dt><dd>{{used}}</dd>
+      <dt>باقی‌مانده</dt><dd>{{remaining}}</dd>
+      <dt>شروع دوره</dt><dd>{{cycle}}</dd>
+      <dt>آنلاین</dt><dd>{{online}}</dd>
+    </dl>
+    <div class="row" style="margin-top:.8rem">
+      <form method="post" action="/admin/users/{{username}}/kick" class="inline">
+        <input type="hidden" name="_csrf" value="{{csrf}}">
+        <button class="btn btn-secondary btn-small" type="submit">قطع اتصال</button>
+      </form>
+      <form method="post" action="/admin/users/{{username}}/delete" class="inline">
+        <input type="hidden" name="_csrf" value="{{csrf}}">
+        <button class="btn btn-danger btn-small" type="submit"
+                data-confirm="حساب {{username}} و رمز آن حذف می‌شود. ادامه؟">حذف کاربر</button>
+      </form>
+    </div>
+  </section>
+</div>
+
+<section class="card">
+  <h2>نشست‌ها</h2>
+  {{sessions}}
+</section>
+
+<section class="card">
+  <h2>تراکنش‌ها</h2>
+  {{transactions}}
+</section>

@@ -1,0 +1,96 @@
+name: miniradius
+
+services:
+  miniradius:
+    build:
+      context: .
+      # PLATFORMS labels the image and is what scripts/build.sh passes to
+      # buildx. `docker compose build` itself targets the host architecture:
+      # on the intended arm64 box that is linux/arm64 already. For a cross or
+      # multi-arch build use scripts/build.sh (needs buildx + QEMU).
+      args:
+        PLATFORMS: ${PLATFORMS:-linux/arm64}
+    image: miniradius:${TAG:-1.0.0}
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATA_DIR: /data
+      DB_PATH: /data/radius.db
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://localhost}
+      RADIUS_SECRET: ${RADIUS_SECRET:?set RADIUS_SECRET in .env (copy .env.example)}
+      NAS_CLIENT_CIDR: ${NAS_CLIENT_CIDR:-0.0.0.0/0}
+      MIKROTIK_IP: ${MIKROTIK_IP:-192.168.88.1}
+      COA_PORT: ${COA_PORT:-3799}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.28.0.0/24}
+      ADMIN_ALLOWED_CIDRS: ${ADMIN_ALLOWED_CIDRS:-}
+      ADMIN_BOOTSTRAP_USER: ${ADMIN_BOOTSTRAP_USER:-admin}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
+      DEFAULT_GROUP: ${DEFAULT_GROUP:-default}
+      DEFAULT_MONTHLY_GB: ${DEFAULT_MONTHLY_GB:-30}
+      DEFAULT_RATE_LIMIT: ${DEFAULT_RATE_LIMIT:-5M/5M}
+      DEFAULT_CYCLE_DAYS: ${DEFAULT_CYCLE_DAYS:-30}
+      ZARINPAL_MERCHANT: ${ZARINPAL_MERCHANT:-}
+      ZARINPAL_SANDBOX: ${ZARINPAL_SANDBOX:-1}
+      BACKUP_INTERVAL: ${BACKUP_INTERVAL:-86400}
+      PRUNE_DAYS: ${PRUNE_DAYS:-30}
+      ARCHIVE_DAYS: ${ARCHIVE_DAYS:-120}
+    volumes:
+      - radius-data:/data
+    ports:
+      # RADIUS is spoken directly by the MikroTik, never through the web proxy.
+      - "1812:1812/udp"
+      - "1813:1813/udp"
+      # Debug access only; the public portal is served by Caddy.
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    networks:
+      - radius-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    depends_on:
+      miniradius:
+        condition: service_healthy
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - radius-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  radius-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  radius-net:
+    ipam:
+      config:
+        - subnet: ${RADIUS_NET_SUBNET:-172.28.0.0/24}

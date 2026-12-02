@@ -1,0 +1,91 @@
+#!/bin/sh
+# miniRadius container entrypoint.
+#
+# 1. prepare /data and its permissions,
+# 2. fill the two FreeRADIUS templates with the runtime secret/database path,
+# 3. create the schema and the first admin (idempotent),
+# 4. start radiusd and the Python portal as the unprivileged "radius" user.
+set -eu
+
+APP_DIR=/opt/miniradius
+DATA_DIR="${DATA_DIR:-/data}"
+DB_PATH="${DB_PATH:-$DATA_DIR/radius.db}"
+BACKUP_DIR="${BACKUP_DIR:-$DATA_DIR/backups}"
+RADIUS_SECRET="${RADIUS_SECRET:-}"
+NAS_CLIENT_CIDR="${NAS_CLIENT_CIDR:-0.0.0.0/0}"
+
+if [ -z "$RADIUS_SECRET" ]; then
+	echo "miniRadius: RADIUS_SECRET is empty; refusing to start" >&2
+	exit 1
+fi
+
+mkdir -p "$DATA_DIR" "$BACKUP_DIR"
+chown -R radius:radius "$DATA_DIR"
+chmod 750 "$DATA_DIR"
+chmod 700 "$BACKUP_DIR"
+
+# --- render the FreeRADIUS templates -------------------------------------
+DB_PATH="$DB_PATH" RADIUS_SECRET="$RADIUS_SECRET" NAS_CLIENT_CIDR="$NAS_CLIENT_CIDR" \
+python3 - <<'PY'
+import os
+import pathlib
+
+raddb = pathlib.Path("/etc/raddb")
+mapping = {
+    "__DB_PATH__": os.environ["DB_PATH"],
+    "__RADIUS_SECRET__": os.environ["RADIUS_SECRET"],
+    "__NAS_CIDR__": os.environ["NAS_CLIENT_CIDR"],
+}
+for relative in ("clients.conf", "mods-available/sql"):
+    path = raddb / relative
+    text = path.read_text(encoding="utf-8")
+    for token, value in mapping.items():
+        text = text.replace(token, value)
+    if "__" in text and any(token in text for token in mapping):
+        raise SystemExit(f"unrendered placeholder left in {path}")
+    path.write_text(text, encoding="utf-8")
+PY
+
+chown root:radius /etc/raddb/clients.conf /etc/raddb/mods-available/sql
+chmod 640 /etc/raddb/clients.conf /etc/raddb/mods-available/sql
+
+cd "$APP_DIR"
+
+# Schema + first admin. Both operations are idempotent.
+su-exec radius:radius python3 -m app.cli init
+
+if [ "${SEED_DEMO:-0}" = "1" ]; then
+	su-exec radius:radius python3 -m app.cli demo || true
+fi
+
+# --- run both daemons -----------------------------------------------------
+su-exec radius:radius radiusd -f -l stdout &
+RADIUS_PID=$!
+
+su-exec radius:radius python3 -m app.main &
+APP_PID=$!
+
+shutdown() {
+	kill -TERM "$RADIUS_PID" "$APP_PID" 2>/dev/null || true
+}
+trap shutdown INT TERM
+
+# If either process dies, stop the other one and exit. Docker's restart policy
+# (unless-stopped) decides whether to bring the container back.
+STATUS=0
+while kill -0 "$RADIUS_PID" 2>/dev/null && kill -0 "$APP_PID" 2>/dev/null; do
+	sleep 2
+done
+
+if ! kill -0 "$APP_PID" 2>/dev/null; then
+	echo "miniRadius: portal process exited; stopping" >&2
+	STATUS=1
+elif ! kill -0 "$RADIUS_PID" 2>/dev/null; then
+	echo "miniRadius: radiusd exited; stopping" >&2
+	STATUS=1
+fi
+
+shutdown
+wait "$RADIUS_PID" 2>/dev/null || true
+wait "$APP_PID" 2>/dev/null || true
+exit "$STATUS"

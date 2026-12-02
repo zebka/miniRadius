@@ -1,0 +1,26 @@
+<h1>پیام جدید</h1>
+<section class="card" style="max-width: 640px;">
+  <form method="post" action="/tickets/new">
+    <input type="hidden" name="_csrf" value="{{csrf}}">
+    <div class="field">
+      <label for="category">دسته‌بندی</label>
+      <select id="category" name="category" required>
+        {{categories}}
+      </select>
+    </div>
+    <div class="field">
+      <label for="subject">موضوع</label>
+      <input id="subject" name="subject" maxlength="150" required>
+    </div>
+    <div class="field">
+      <label for="body">متن پیام</label>
+      <textarea id="body" name="body" maxlength="4000" required></textarea>
+    </div>
+    <label style="display:flex;gap:.5rem;align-items:center;color:var(--text)">
+      <input type="checkbox" name="anonymous" value="1" style="width:auto;min-height:auto">
+      ارسال ناشناس (فقط برای پیشنهاد و انتقاد)
+    </label>
+    <p class="hint">برای پیام‌های فنی، اطلاعات غیرحساس (نام کاربری، مصرف فعلی و آخرین IP) پیوست می‌شود.</p>
+    <button class="btn" type="submit">ارسال پیام</button>
+  </form>
+</section>

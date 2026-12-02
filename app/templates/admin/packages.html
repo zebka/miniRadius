@@ -1,0 +1,30 @@
+<h1>بسته‌های حجم اضافه</h1>
+
+<section class="card">
+  {{table}}
+</section>
+
+<section class="card" style="max-width: 640px;">
+  <h2>{{form_title}}</h2>
+  <form method="post" action="/admin/packages">
+    <input type="hidden" name="_csrf" value="{{csrf}}">
+    <input type="hidden" name="id" value="{{edit_id}}">
+    <div class="grid grid-2">
+      <div class="field"><label for="name">نام بسته</label>
+        <input id="name" name="name" value="{{name}}" required maxlength="80"></div>
+      <div class="field"><label for="gb">حجم (GB)</label>
+        <input id="gb" name="gb" type="number" step="0.01" min="0.01" value="{{gb}}" required></div>
+      <div class="field"><label for="price">قیمت (ریال)</label>
+        <input id="price" name="price" type="number" step="1000" min="0" value="{{price}}" required></div>
+      <div class="field"><label for="sort">ترتیب نمایش</label>
+        <input id="sort" name="sort" type="number" value="{{sort}}"></div>
+    </div>
+    <label style="display:flex;gap:.5rem;align-items:center;color:var(--text)">
+      <input type="checkbox" name="enabled" value="1" {{enabled_checked}} style="width:auto;min-height:auto"> فعال
+    </label>
+    <div class="row" style="margin-top:.9rem">
+      <button class="btn" type="submit">ذخیره بسته</button>
+      <a class="btn btn-secondary" href="/admin/packages">فرم خالی</a>
+    </div>
+  </form>
+</section>

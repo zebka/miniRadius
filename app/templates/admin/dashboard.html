@@ -1,0 +1,29 @@
+<h1>داشبورد مدیریت</h1>
+
+<div class="grid grid-3">
+  <div class="stat"><span class="label">کاربران کل</span><span class="value">{{total_users}}</span></div>
+  <div class="stat"><span class="label">آنلاین</span><span class="value">{{online}}</span></div>
+  <div class="stat"><span class="label">اتمام حجم</span><span class="value">{{exhausted}}</span></div>
+  <div class="stat"><span class="label">غیرفعال</span><span class="value">{{disabled}}</span></div>
+  <div class="stat"><span class="label">ترافیک امروز</span><span class="value">{{traffic_today}}</span></div>
+  <div class="stat"><span class="label">ترافیک این دوره</span><span class="value">{{traffic_cycle}}</span></div>
+  <div class="stat"><span class="label">درآمد امروز</span><span class="value">{{revenue_today}}</span></div>
+  <div class="stat"><span class="label">پیام‌های باز</span><span class="value">{{open_tickets}}</span></div>
+</div>
+
+<div class="grid grid-2">
+  <section class="card">
+    <div class="row"><h2 style="margin:0">نشست‌های آنلاین</h2><span class="spacer"></span>
+      <a href="/admin/users?state=online">همه</a></div>
+    {{online_table}}
+  </section>
+  <section class="card">
+    <h2>آخرین تراکنش‌ها</h2>
+    {{recent_tx}}
+  </section>
+</div>
+
+<section class="card">
+  <h2>آخرین پیام‌ها</h2>
+  {{recent_tickets}}
+</section>

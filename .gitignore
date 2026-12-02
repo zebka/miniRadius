@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Runtime data (never commit a RADIUS database)
+data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# Local configuration and secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Tooling
+.idea/
+.vscode/
+.DS_Store
+dist/

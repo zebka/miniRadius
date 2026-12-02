@@ -1,0 +1,23 @@
+<h1>خرید حجم اضافه</h1>
+<p class="muted">حجم خریداری‌شده به‌صورت جداگانه نگهداری می‌شود و با بازنشانی حجم ماهانه حذف نمی‌شود.</p>
+
+{{balance_note}}
+
+<section class="card">
+  <h2>انتخاب بسته</h2>
+  <form method="post" action="/buy">
+    <input type="hidden" name="_csrf" value="{{csrf}}">
+    {{packages}}
+    <div class="field" style="margin-top:1rem">
+      <label for="code">کد تخفیف (اختیاری)</label>
+      <input id="code" name="code" maxlength="32" placeholder="مثلاً NOWRUZ-20" dir="ltr">
+    </div>
+    <button class="btn" type="submit">ادامه و پرداخت</button>
+  </form>
+</section>
+
+<section class="card card-soft">
+  <h3>پرداخت در حالت اتمام حجم</h3>
+  <p>اگر حجم حساب شما تمام شده باشد، همچنان می‌توانید همین صفحه را از طریق شبکه Wi-Fi باز کنید.
+     درخواست پرداخت از سرور ارسال می‌شود و پس از بازگشت از درگاه، حجم اضافه بلافاصله فعال می‌شود.</p>
+</section>

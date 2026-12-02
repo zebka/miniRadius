@@ -1,0 +1,49 @@
+# miniRadius SQL module (SQLite).
+#
+# The database is created by the Python app (python -m app.cli init) before
+# radiusd starts, so the schema below is only a fallback for an empty volume.
+# WAL and busy_timeout match app/db.py: one writer at a time, readers never
+# block, and a busy database waits up to five seconds instead of failing.
+sql {
+	dialect = "sqlite"
+	driver = "rlm_sql_sqlite"
+
+	sqlite {
+		filename = "__DB_PATH__"
+		busy_timeout = 5000
+		bootstrap = "${modconfdir}/${..:name}/main/sqlite/schema.sql"
+	}
+
+	# The portal owns radcheck/radreply; FreeRADIUS only reads the two views.
+	radius_db = "radius"
+	acct_table1 = "radacct"
+	acct_table2 = "radacct"
+	postauth_table = "radpostauth"
+	authcheck_table = "radcheck"
+	groupcheck_table = "radgroupcheck"
+	authreply_table = "radreply"
+	groupreply_table = "radgroupreply"
+	usergroup_table = "radusergroup"
+
+	# Group membership is resolved by the views (see app/db.py), so the extra
+	# group queries would only add round-trips.
+	read_groups = no
+	read_profiles = no
+	delete_stale_sessions = no
+
+	# Small pool: SQLite has a single writer anyway. Keep it well below the
+	# thread pool so a slow disk cannot exhaust file descriptors.
+	pool {
+		start = 2
+		min = 1
+		max = 8
+		spare = 2
+		uses = 0
+		lifetime = 0
+		idle_timeout = 60
+		retry_delay = 5
+	}
+
+	# Auth/accounting SQL statements (our own file, see the Dockerfile copy).
+	$INCLUDE ${modconfdir}/${.:name}/main/${dialect}/queries.conf
+}

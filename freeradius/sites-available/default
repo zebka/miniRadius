@@ -1,0 +1,62 @@
+# miniRadius FreeRADIUS site: hotspot CHAP + PAP against SQLite.
+#
+# Only the pieces the portal needs are enabled:
+#   authorize  -> load Cleartext-Password and Mikrotik-* reply items from SQL,
+#                 then let chap/pap pick the Auth-Type from the request.
+#   accounting -> one row per session in radacct; the portal's triggers keep
+#                 subscribers.used_bytes in sync and queue disconnects.
+# No EAP, no LDAP, no detail files.
+
+server default {
+	listen {
+		type = auth
+		ipaddr = *
+		port = 1812
+	}
+
+	listen {
+		type = acct
+		ipaddr = *
+		port = 1813
+	}
+
+	authorize {
+		preprocess
+
+		# Must run before chap/pap: both need Cleartext-Password to set the
+		# Auth-Type for a CHAP or PAP request.
+		-sql
+
+		chap
+		pap
+	}
+
+	authenticate {
+		Auth-Type CHAP {
+			chap
+		}
+
+		Auth-Type PAP {
+			pap
+		}
+	}
+
+	preacct {
+		preprocess
+		acct_unique
+	}
+
+	accounting {
+		-sql
+	}
+
+	post-auth {
+		-sql
+
+		# Rejected requests take this branch instead of the block above, so
+		# they need their own radpostauth insert.
+		Post-Auth-Type REJECT {
+			-sql
+		}
+	}
+}

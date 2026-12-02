@@ -1,0 +1,53 @@
+<div class="row">
+  <h1 style="margin:0">کاربران</h1>
+  <span class="spacer"></span>
+  <a class="btn" href="/admin/users/new">کاربر جدید</a>
+</div>
+
+<section class="card">
+  <form method="get" action="/admin/users" class="row" data-autosubmit>
+    <input type="search" name="q" value="{{search}}" placeholder="جستجوی نام کاربری یا توضیح" style="max-width:260px">
+    <select name="group" style="max-width:180px">{{groups}}</select>
+    <select name="state" style="max-width:170px">{{states}}</select>
+    <button class="btn btn-secondary" type="submit">فیلتر</button>
+    <span class="spacer"></span>
+    <span class="muted">{{total}} کاربر</span>
+  </form>
+  <div class="row" style="margin:.75rem 0">
+    <a class="btn btn-secondary btn-small" href="/admin/users/export?fmt=xlsx">خروجی Excel</a>
+    <a class="btn btn-secondary btn-small" href="/admin/users/export?fmt=csv">خروجی CSV</a>
+    <a class="btn btn-secondary btn-small" href="/admin/users/export?fmt=acct">خروجی حسابداری</a>
+  </div>
+  {{table}}
+  {{pagination}}
+</section>
+
+<section class="card">
+  <h2>ورود گروهی (Excel / CSV)</h2>
+  <form method="post" action="/admin/users/import" enctype="multipart/form-data" class="row">
+    <input type="hidden" name="_csrf" value="{{csrf}}">
+    <input type="file" name="file" accept=".xlsx,.csv" required style="max-width:280px">
+    <select name="mode" style="max-width:170px">
+      <option value="upsert">ایجاد/به‌روزرسانی</option>
+      <option value="create">فقط ایجاد</option>
+      <option value="update">فقط به‌روزرسانی</option>
+    </select>
+    <button class="btn" type="submit">بارگذاری</button>
+  </form>
+  <p class="hint">ستون‌ها: username، password، group، base_gb، extra_gb، enabled، action (اختیاری). برای نمونه <a href="/admin/users/template">فایل نمونه</a> را بگیرید.</p>
+  {{import_errors}}
+</section>
+
+<section class="card" id="bulk">
+  <h2>عملیات گروهی</h2>
+  <form method="post" action="/admin/users/bulk" class="row">
+    <input type="hidden" name="_csrf" value="{{csrf}}">
+    <input name="usernames" placeholder="نام کاربری‌ها با کاما جدا شوند" style="flex:1 1 240px">
+    <select name="op" style="max-width:190px">
+      <option value="bonus">افزودن حجم هدیه</option>
+      <option value="group">تغییر گروه</option>
+    </select>
+    <input name="value" placeholder="مقدار (GB یا نام گروه)" style="max-width:190px">
+    <button class="btn" type="submit" data-confirm="این عملیات روی همه کاربران فهرست‌شده اعمال می‌شود. ادامه می‌دهید؟">اجرا</button>
+  </form>
+</section>

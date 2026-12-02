@@ -1,0 +1,460 @@
+"""Student portal routes (``/``)."""
+
+from __future__ import annotations
+
+import hmac
+import logging
+
+from . import db, fmt, pages, payments, session, tickets, vouchers, web
+from .render import Safe, esc, options, render, table
+from .security import (normalize_code, normalize_text, password_problem,
+                       safe_next)
+
+log = logging.getLogger("miniradius.student")
+
+
+def build_router() -> web.Router:
+    router = web.Router()
+    router.add("GET", r"/", dashboard)
+    router.add("GET", r"/login", login_form)
+    router.add("POST", r"/login", login_submit)
+    router.add("POST", r"/logout", logout)
+    router.add("GET", r"/history", history)
+    router.add("GET", r"/buy", buy_form)
+    router.add("POST", r"/buy", buy_submit)
+    router.add("GET", r"/payment/callback", payment_callback)
+    router.add("GET", r"/redeem", redeem_form)
+    router.add("POST", r"/redeem", redeem_submit)
+    router.add("GET", r"/password", password_form)
+    router.add("POST", r"/password", password_submit)
+    router.add("POST", r"/kick", kick)
+    router.add("GET", r"/tickets", ticket_list)
+    router.add("GET", r"/tickets/new", ticket_new_form)
+    router.add("POST", r"/tickets/new", ticket_new_submit)
+    router.add("GET", r"/tickets/(?P<ticket_id>\d+)", ticket_view)
+    router.add("POST", r"/tickets/(?P<ticket_id>\d+)", ticket_reply)
+    router.add("GET", r"/healthz", healthz)
+    return router
+
+
+# --------------------------------------------------------------------- helpers
+def _login_page(req, error: str = "", username: str = "") -> web.Response:
+    body = render("login.html",
+                  heading="ورود به سامانه اینترنت",
+                  intro="برای مشاهده حجم باقی‌مانده و مدیریت حساب، با نام کاربری و رمز Hotspot وارد شوید.",
+                  action="/login",
+                  next=esc(safe_next(req.query("next"), "/")),
+                  hint="اعداد فارسی/عربی به‌طور خودکار به عدد لاتین تبدیل می‌شوند.",
+                  username=esc(username))
+    flash = f'<div class="flash flash-err">{esc(error)}</div>' if error else ""
+    return web.html(pages.layout("ورود", body, flash=flash))
+
+
+def _tx_table(rows) -> Safe:
+    data = []
+    for t in rows:
+        tone = {"paid": "ok", "failed": "err", "canceled": "err",
+                "pending": "warn", "awaiting_payment": "warn",
+                "duplicate": "warn"}.get(t["status"], "neutral")
+        data.append([
+            fmt.fa_date(t["created_at"]),
+            t["package_name"],
+            fmt.human_bytes(t["bytes"]),
+            f'{fmt.money(t["amount_irr"])} ریال',
+            Safe(f'<span class="badge badge-{tone}">{esc(fmt.status_fa(t["status"]))}</span>'),
+            t["ref_id"] or "-",
+        ])
+    return table(["تاریخ", "بسته", "حجم", "مبلغ", "وضعیت", "کد پیگیری"], data,
+                 "تراکنشی ثبت نشده است.")
+
+
+def _session_history(conn, username: str, limit: int = 30) -> Safe:
+    rows = db.q(
+        conn,
+        """SELECT acctsessionid, framedipaddress, callingstationid, acctstarttime,
+                  acctstoptime, acctsessiontime,
+                  (COALESCE(acctinputgigawords,0)*4294967296 + COALESCE(acctinputoctets,0)
+                   + COALESCE(acctoutputgigawords,0)*4294967296 + COALESCE(acctoutputoctets,0)) AS bytes
+             FROM radacct WHERE username = ?
+            ORDER BY radacctid DESC LIMIT ?""", (username, limit))
+    data = []
+    for s in rows:
+        data.append([
+            fmt.fa_date(s["acctstarttime"]),
+            fmt.fa_date(s["acctstoptime"]) if s["acctstoptime"] else Safe('<span class="badge badge-ok">فعال</span>'),
+            s["framedipaddress"] or "-",
+            fmt.human_bytes(s["bytes"]),
+            fmt.fa_digits(f'{int(s["acctsessiontime"] or 0) // 60}') + " دقیقه",
+        ])
+    return table(["شروع", "پایان", "IP", "مصرف", "مدت"], data, "نشستی ثبت نشده است.")
+
+
+# -------------------------------------------------------------------- dashboard
+def dashboard(req, app):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    sessions = db.open_sessions(conn, sub["username"])
+    recent = db.q(conn, "SELECT * FROM transactions WHERE username = ? ORDER BY id DESC LIMIT 5",
+                  (sub["username"],))
+    must_change = ""
+    if sub["must_change_password"]:
+        must_change = ('<div class="notice notice-warn">رمز شما هنوز تغییر نکرده است. '
+                       '<a href="/password">همین حالا رمز را تغییر دهید</a>.</div>')
+    content = render(
+        "student/dashboard.html",
+        usage=pages.usage_card(sub),
+        must_change=must_change,
+        sessions=pages.session_rows(sessions, session.csrf_for(app.cfg, payload)),
+        username=esc(sub["username"]),
+        status_text=esc("فعال" if sub["enabled"] else "غیرفعال"),
+        updated=fmt.fa_date(db.utc_now()),
+        recent=_tx_table(recent),
+    )
+    return web.html(pages.layout("خانه", content,
+                                 nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "home"),
+                                 flash=pages.flash_from(req)))
+
+
+def healthz(req, app):
+    conn = app.conn
+    try:
+        conn.execute("SELECT 1").fetchone()
+        db_ok = True
+    except Exception:
+        db_ok = False
+    return web.json_response({"ok": db_ok, "service": "miniradius"}, 200 if db_ok else 503)
+
+
+# ------------------------------------------------------------------------ login
+def login_form(req, app):
+    if session.current_student(app.cfg, req, app.conn)[1] is not None:
+        return web.redirect("/", 303)
+    return _login_page(req)
+
+
+def login_submit(req, app):
+    conn = app.conn
+    username = normalize_text(req.get("username")).lower()
+    password = normalize_text(req.get("password"))
+    session.throttle(app.cfg, app.limiter, "login-ip", req.client_ip)
+    session.throttle(app.cfg, app.limiter, "login-user", f"{req.client_ip}:{username}")
+    sub = db.get_subscriber(conn, username)
+    stored = db.password_hash(conn, username) if username else None
+    if sub is not None and stored is not None and hmac.compare_digest(stored, password):
+        app.limiter.reset("login-ip", req.client_ip)
+        app.limiter.reset("login-user", f"{req.client_ip}:{username}")
+        resp = web.redirect(safe_next(req.get("next") or req.query("next"), "/"), 303)
+        session.issue(app.cfg, req, resp, "student", username, stored, app.cfg.session_ttl)
+        log.info("student login ok user=%s ip=%s", username, req.client_ip)
+        return resp
+    log.info("student login failed user=%s ip=%s", username, req.client_ip)
+    return _login_page(req, "نام کاربری یا رمز عبور درست نیست.", username)
+
+
+def logout(req, app):
+    payload = session.read(app.cfg, req, "student")
+    if payload:
+        session.check_csrf(app.cfg, req, payload)
+    resp = web.redirect("/login", 303)
+    session.clear(req, resp, "student")
+    return resp
+
+
+# ---------------------------------------------------------------------- history
+def history(req, app):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    payments_rows = db.q(conn, "SELECT * FROM transactions WHERE username = ? ORDER BY id DESC LIMIT 100",
+                         (sub["username"],))
+    gift_rows = db.q(
+        conn,
+        """SELECT v.code, v.gift_bytes, r.created_at FROM voucher_redemptions r
+             JOIN vouchers v ON v.id = r.voucher_id
+            WHERE r.username = ? ORDER BY r.id DESC LIMIT 100""", (sub["username"],))
+    gifts = []
+    for g in gift_rows:
+        gifts.append([fmt.fa_date(g["created_at"]), vouchers.display_code(g["code"]),
+                      fmt.human_bytes(g["gift_bytes"])])
+    content = render("student/history.html",
+                     sessions=_session_history(conn, sub["username"]),
+                     payments=_tx_table(payments_rows),
+                     gifts=table(["تاریخ", "کد", "حجم"], gifts, "کد هدیه‌ای ثبت نشده است."))
+    return web.html(pages.layout("تاریخچه", content,
+                                 nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "history"),
+                                 flash=pages.flash_from(req)))
+
+
+# -------------------------------------------------------------------------- buy
+def _package_options(packages) -> Safe:
+    if not packages:
+        return Safe('<p class="empty">در حال حاضر بسته‌ای برای فروش فعال نیست.</p>')
+    parts = []
+    for p in packages:
+        parts.append(
+            f'<label class="package-option">'
+            f'<input type="radio" name="package" value="{p["id"]}" required>'
+            f'<span class="grow"><strong>{esc(p["name"])}</strong><br>'
+            f'<small class="muted">{fmt.human_bytes(p["bytes"])}</small></span>'
+            f'<span class="price">{fmt.money(p["price_irr"])} ریال</span></label>')
+    return Safe("".join(parts))
+
+
+def buy_form(req, app, error: str = ""):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    packages = payments.list_packages(conn)
+    note = ""
+    if int(sub["remaining_bytes"]) <= 0:
+        note = ('<div class="notice notice-warn">حجم شما تمام شده است. '
+                'پس از پرداخت، حجم اضافه بلافاصله فعال می‌شود.</div>')
+    content = render("student/buy.html", csrf=session.csrf_for(app.cfg, payload),
+                     packages=_package_options(packages), balance_note=note)
+    flash = pages.flash_from(req)
+    if error:
+        flash += f'<div class="flash flash-err">{esc(error)}</div>'
+    return web.html(pages.layout("خرید حجم", content,
+                                 nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "buy"),
+                                 flash=flash))
+
+
+def buy_submit(req, app):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    session.check_csrf(app.cfg, req, payload)
+    session.throttle(app.cfg, app.limiter, "checkout", sub["username"],
+                     app.cfg.checkout_limit, app.cfg.checkout_window)
+    try:
+        package_id = int(req.get("package"))
+    except ValueError:
+        return buy_form(req, app, "بسته انتخابی نامعتبر است.")
+    code = normalize_code(req.get("code"))
+
+    checkout = payments.prepare_checkout(conn, sub["username"], package_id, code, req.client_ip)
+    if not checkout.ok:
+        return buy_form(req, app, checkout.message)
+    if checkout.free:
+        return pages.redirect_with("/", "حجم به حساب شما اضافه شد.")
+
+    description = f"خرید {fmt.gb(checkout.bytes)}GB حجم اضافه - {sub['username']}"
+    pr = app.gateway.request(checkout.amount_irr, description, app.cfg.gateway_callback())
+    if not pr.ok or not pr.authority:
+        payments.mark_failed(conn, checkout.transaction_id, pr.message or "gateway error")
+        log.warning("gateway request failed for %s: %s", sub["username"], pr.message)
+        return buy_form(req, app, "ارتباط با درگاه پرداخت برقرار نشد. لطفاً دوباره تلاش کنید.")
+    payments.attach_authority(conn, checkout.transaction_id, pr.authority)
+    return web.redirect(pr.url, 303)
+
+
+# --------------------------------------------------------------------- callback
+def payment_callback(req, app):
+    conn = app.conn
+    authority = normalize_text(req.query("Authority") or req.query("authority"))
+    status = (req.query("Status") or req.query("status") or "OK").upper()
+    if not authority:
+        return pages.redirect_with("/buy", "بازگشت از درگاه نامعتبر بود.", ok=False)
+    outcome = payments.verify_and_credit(conn, app.gateway, authority, status)
+    log.info("payment callback authority=%s kind=%s", authority, outcome.kind)
+    if outcome.kind == "paid":
+        return pages.redirect_with("/history", "پرداخت تأیید شد و حجم اضافه فعال شد.", ok=True)
+    if outcome.kind == "already":
+        return pages.redirect_with("/history", "این پرداخت قبلاً تأیید شده است.", ok=True)
+    if outcome.kind == "duplicate":
+        return pages.redirect_with("/history", outcome.message, ok=False)
+    if outcome.kind == "canceled":
+        return pages.redirect_with("/buy", "پرداخت لغو شد.", ok=False)
+    if outcome.kind == "not_found":
+        return pages.redirect_with("/buy", "تراکنش یافت نشد.", ok=False)
+    return pages.redirect_with("/buy", outcome.message or "پرداخت ناموفق بود.", ok=False)
+
+
+# ----------------------------------------------------------------------- redeem
+def redeem_form(req, app, error: str = ""):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    rows = db.q(
+        conn,
+        """SELECT v.code, v.gift_bytes, r.created_at FROM voucher_redemptions r
+             JOIN vouchers v ON v.id = r.voucher_id
+            WHERE r.username = ? ORDER BY r.id DESC LIMIT 50""", (sub["username"],))
+    data = [[fmt.fa_date(r["created_at"]), vouchers.display_code(r["code"]),
+             fmt.human_bytes(r["gift_bytes"])] for r in rows]
+    content = render("student/redeem.html", csrf=session.csrf_for(app.cfg, payload),
+                     redeemed=table(["تاریخ", "کد", "حجم"], data, "هنوز کدی ثبت نکرده‌اید."))
+    flash = pages.flash_from(req)
+    if error:
+        flash += f'<div class="flash flash-err">{esc(error)}</div>'
+    return web.html(pages.layout("کد هدیه", content,
+                                 nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "redeem"),
+                                 flash=flash))
+
+
+def redeem_submit(req, app):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    session.check_csrf(app.cfg, req, payload)
+    session.throttle(app.cfg, app.limiter, "redeem", sub["username"], 10, 600)
+    result = vouchers.redeem_gift(conn, sub["username"], req.get("code"))
+    if not result.ok:
+        return redeem_form(req, app, result.message)
+    return pages.redirect_with("/redeem", f"{result.message} ({fmt.human_bytes(result.bytes_added)})")
+
+
+# --------------------------------------------------------------------- password
+def password_form(req, app):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    notice = ""
+    if sub["must_change_password"]:
+        notice = '<div class="notice notice-warn">برای امنیت حساب، رمز خود را تغییر دهید.</div>'
+    content = render("student/password.html", csrf=session.csrf_for(app.cfg, payload),
+                     notice=notice)
+    return web.html(pages.layout("تغییر رمز", content,
+                                 nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "password"),
+                                 flash=pages.flash_from(req)))
+
+
+def password_submit(req, app):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    session.check_csrf(app.cfg, req, payload)
+    session.throttle(app.cfg, app.limiter, "password", sub["username"], 5, 900)
+    current = normalize_text(req.get("current"))
+    new = normalize_text(req.get("new"))
+    repeat = normalize_text(req.get("repeat"))
+    stored = db.password_hash(conn, sub["username"])
+    error = ""
+    if not stored or not hmac.compare_digest(stored, current):
+        error = "رمز فعلی درست نیست."
+    elif new != repeat:
+        error = "رمز جدید و تکرار آن یکسان نیستند."
+    elif new == current:
+        error = "رمز جدید باید با رمز فعلی متفاوت باشد."
+    else:
+        error = password_problem(new, sub["username"]) or ""
+    if error:
+        content = render("student/password.html", csrf=session.csrf_for(app.cfg, payload),
+                         notice=f'<div class="flash flash-err">{esc(error)}</div>')
+        return web.html(pages.layout("تغییر رمز", content,
+                                     nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "password")), 400)
+    with db.transaction(conn):
+        db.set_password(conn, sub["username"], new)
+        conn.execute("UPDATE subscribers SET must_change_password = 0, updated_at = datetime('now') WHERE username = ?",
+                     (sub["username"],))
+    log.info("password changed user=%s ip=%s", sub["username"], req.client_ip)
+    resp = pages.redirect_with("/login", "رمز تغییر کرد. لطفاً با رمز جدید وارد شوید.")
+    session.clear(req, resp, "student")
+    return resp
+
+
+# ------------------------------------------------------------------------- kick
+def kick(req, app):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    session.check_csrf(app.cfg, req, payload)
+    sid = normalize_text(req.get("session"))
+    owned = {s["acctsessionid"] for s in db.open_sessions(conn, sub["username"])}
+    if sid and sid in owned:
+        db.enqueue_kick(conn, sub["username"], reason="user", acctsessionid=sid)
+        return pages.redirect_with("/", "درخواست قطع اتصال ثبت شد.")
+    return pages.redirect_with("/", "نشست فعال پیدا نشد.", ok=False)
+
+
+# ---------------------------------------------------------------------- tickets
+def ticket_list(req, app):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    rows = tickets.list_for_user(conn, sub["username"])
+    data = []
+    for t in rows:
+        tone = {"open": "warn", "in_progress": "ok", "closed": "neutral"}.get(t["status"], "neutral")
+        data.append([
+            f'<a href="/tickets/{t["id"]}">#{t["id"]}</a>',
+            esc(t["subject"]),
+            esc(tickets.CATEGORIES.get(t["category"], t["category"])),
+            Safe(f'<span class="badge badge-{tone}">{esc(fmt.status_fa(t["status"]))}</span>'),
+            fmt.fa_date(t["updated_at"]),
+        ])
+    content = render("student/tickets.html",
+                     tickets=table(["#", "موضوع", "دسته", "وضعیت", "آخرین به‌روزرسانی"], data,
+                                   "هنوز پیامی ارسال نکرده‌اید."))
+    return web.html(pages.layout("پیام‌ها", content,
+                                 nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "tickets"),
+                                 flash=pages.flash_from(req)))
+
+
+def ticket_new_form(req, app):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    cat_options = options([(key, label) for key, label in tickets.CATEGORIES.items()])
+    content = render("student/ticket_new.html", csrf=session.csrf_for(app.cfg, payload),
+                     categories=cat_options)
+    return web.html(pages.layout("پیام جدید", content,
+                                 nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "tickets")))
+
+
+def ticket_new_submit(req, app):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    session.check_csrf(app.cfg, req, payload)
+    session.throttle(app.cfg, app.limiter, "ticket", sub["username"], 5, 3600)
+    result = tickets.create(conn, sub["username"], normalize_text(req.get("category")),
+                            req.get("subject"), req.get("body"),
+                            anonymous=req.get("anonymous") == "1")
+    if not result.ok:
+        return web.html(pages.layout("پیام جدید", render(
+            "student/ticket_new.html", csrf=session.csrf_for(app.cfg, payload),
+            categories=options([(k, v) for k, v in tickets.CATEGORIES.items()])),
+            nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "tickets"),
+            flash=f'<div class="flash flash-err">{esc(result.message)}</div>'), 400)
+    return pages.redirect_with(f"/tickets/{result.ticket_id}", "پیام شما ثبت شد.")
+
+
+def _thread(messages) -> Safe:
+    parts = []
+    for m in messages:
+        author = "مدیریت" if m["author"] == "admin" else "شما"
+        cls = "admin" if m["author"] == "admin" else ""
+        parts.append(f'<div class="message {cls}"><div class="meta">{author} · '
+                     f'{fmt.fa_date(m["created_at"])}</div>{esc(m["body"]).replace(chr(10), "<br>")}</div>')
+    return Safe('<div class="messages">' + "".join(parts) + "</div>")
+
+
+def ticket_view(req, app, ticket_id: str):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    ticket, messages = tickets.get(conn, int(ticket_id))
+    if ticket is None or ticket["username"] != sub["username"]:
+        return web.html(pages.layout("یافت نشد", render(
+            "error.html", status="404", message="این پیام برای شما وجود ندارد.")), 404)
+    diag = tickets.diagnostics_text(ticket)
+    reply = ""
+    if ticket["status"] != "closed":
+        reply = render("student/reply_form.html", csrf=session.csrf_for(app.cfg, payload),
+                       action=f"/tickets/{ticket['id']}")
+    content = render("student/ticket.html",
+                     subject=esc(ticket["subject"]),
+                     status=esc(fmt.status_fa(ticket["status"])),
+                     category=esc(tickets.CATEGORIES.get(ticket["category"], ticket["category"])),
+                     created=fmt.fa_date(ticket["created_at"]),
+                     diagnostics=f'<p class="hint">{esc(diag)}</p>' if diag else "",
+                     messages=_thread(messages),
+                     reply_form=reply)
+    return web.html(pages.layout(f"پیام #{ticket['id']}", content,
+                                 nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "tickets"),
+                                 flash=pages.flash_from(req)))
+
+
+def ticket_reply(req, app, ticket_id: str):
+    conn = app.conn
+    payload, sub = session.require_student(app.cfg, req, conn)
+    session.check_csrf(app.cfg, req, payload)
+    ticket, _ = tickets.get(conn, int(ticket_id))
+    if ticket is None or ticket["username"] != sub["username"] or ticket["status"] == "closed":
+        return pages.redirect_with("/tickets", "امکان ارسال پیام به این تیکت نیست.", ok=False)
+    session.throttle(app.cfg, app.limiter, "ticket-msg", sub["username"], 10, 3600)
+    try:
+        tickets.add_message(conn, int(ticket_id), "student", req.get("body"),
+                            status="open" if ticket["status"] == "closed" else None)
+    except ValueError as exc:
+        return pages.redirect_with(f"/tickets/{ticket_id}", str(exc), ok=False)
+    return pages.redirect_with(f"/tickets/{ticket_id}", "پیام شما ثبت شد.")

@@ -1,0 +1,11 @@
+<h1>پیام‌ها</h1>
+
+<section class="card">
+  <form method="get" action="/admin/tickets" class="row" data-autosubmit>
+    <select name="status" style="max-width:190px">{{statuses}}</select>
+    <select name="category" style="max-width:190px">{{categories}}</select>
+    <input type="search" name="q" value="{{search}}" placeholder="جستجو" style="max-width:240px">
+    <button class="btn btn-secondary" type="submit">فیلتر</button>
+  </form>
+  {{table}}
+</section>

@@ -1,0 +1,33 @@
+<h1>گروه‌ها و سیاست‌ها</h1>
+
+<section class="card">
+  {{table}}
+</section>
+
+<section class="card" style="max-width: 640px;">
+  <h2>{{form_title}}</h2>
+  <form method="post" action="/admin/groups">
+    <input type="hidden" name="_csrf" value="{{csrf}}">
+    <input type="hidden" name="id" value="{{edit_id}}">
+    <div class="grid grid-2">
+      <div class="field"><label for="name">نام گروه</label>
+        <input id="name" name="name" value="{{name}}" required></div>
+      <div class="field"><label for="default_gb">حجم ماهانه پیش‌فرض (GB)</label>
+        <input id="default_gb" name="default_gb" type="number" step="0.01" min="0" value="{{default_gb}}"></div>
+      <div class="field"><label for="rate">محدودیت سرعت (Mikrotik-Rate-Limit)</label>
+        <input id="rate" name="rate" value="{{rate}}" dir="ltr" placeholder="5M/5M"></div>
+      <div class="field"><label for="shared">تعداد دستگاه همزمان (Port-Limit)</label>
+        <input id="shared" name="shared" type="number" min="1" value="{{shared}}"></div>
+      <div class="field"><label for="cycle">طول دوره (روز)</label>
+        <input id="cycle" name="cycle" type="number" min="1" value="{{cycle}}"></div>
+    </div>
+    <label style="display:flex;gap:.5rem;align-items:center;color:var(--text)">
+      <input type="checkbox" name="rollover" value="1" {{rollover_checked}} style="width:auto;min-height:auto">
+      حجم خریداری‌شده در بازنشانی دوره حفظ شود
+    </label>
+    <div class="row" style="margin-top:.9rem">
+      <button class="btn" type="submit">ذخیره گروه</button>
+      <a class="btn btn-secondary" href="/admin/groups">فرم خالی</a>
+    </div>
+  </form>
+</section>

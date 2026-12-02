@@ -1,0 +1,44 @@
+# miniRadius TLS reverse proxy (Caddy).
+#
+# Caddy obtains a certificate automatically for SITE_ADDRESS. With the default
+# "localhost" it uses its own local CA (browsers warn until you trust it); with
+# a real DNS name and ports 80/443 reachable it uses Let's Encrypt.
+#
+# The upstream app trusts X-Forwarded-* only from TRUSTED_PROXIES, so Caddy
+# overwrites (not appends) X-Forwarded-For with the address it actually saw.
+
+{$SITE_ADDRESS:localhost} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-Server
+	}
+
+	# Optional second line of defence for /admin. The application already
+	# enforces ADMIN_ALLOWED_CIDRS; uncomment and set your own ranges to block
+	# admin traffic at the edge as well.
+	# @admin {
+	# 	path /admin*
+	# 	not remote_ip 203.0.113.0/24 10.20.0.0/16
+	# }
+	# respond @admin "Forbidden" 403
+
+	reverse_proxy miniradius:8080 {
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		health_uri /healthz
+		health_interval 30s
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

@@ -1,0 +1,83 @@
+name: miniradius-nginx
+
+# Alternative to docker-compose.yml for shops that already run nginx.
+# It is a separate stack (not an override) because both proxies want :80/:443.
+#
+#   mkdir -p proxy/certs
+#   # put fullchain.pem and privkey.pem in proxy/certs
+#   docker compose -f docker-compose.nginx.yml up -d
+
+services:
+  miniradius:
+    build:
+      context: .
+      args:
+        PLATFORMS: ${PLATFORMS:-linux/arm64}
+    image: miniradius:${TAG:-1.0.0}
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATA_DIR: /data
+      DB_PATH: /data/radius.db
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://localhost}
+      RADIUS_SECRET: ${RADIUS_SECRET:?set RADIUS_SECRET in .env}
+      NAS_CLIENT_CIDR: ${NAS_CLIENT_CIDR:-0.0.0.0/0}
+      MIKROTIK_IP: ${MIKROTIK_IP:-192.168.88.1}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.28.0.0/24}
+      ADMIN_ALLOWED_CIDRS: ${ADMIN_ALLOWED_CIDRS:-}
+      ADMIN_BOOTSTRAP_USER: ${ADMIN_BOOTSTRAP_USER:-admin}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
+      ZARINPAL_MERCHANT: ${ZARINPAL_MERCHANT:-}
+      ZARINPAL_SANDBOX: ${ZARINPAL_SANDBOX:-1}
+    volumes:
+      - radius-data:/data
+    ports:
+      - "1812:1812/udp"
+      - "1813:1813/udp"
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    networks:
+      - radius-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      miniradius:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./proxy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./proxy/certs:/etc/nginx/certs:ro
+    networks:
+      - radius-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  radius-data:
+
+networks:
+  radius-net:
+    ipam:
+      config:
+        - subnet: ${RADIUS_NET_SUBNET:-172.28.0.0/24}

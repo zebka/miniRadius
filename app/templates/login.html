@@ -1,0 +1,19 @@
+<section class="card" style="max-width: 430px; margin: 2rem auto;">
+  <h1>{{heading}}</h1>
+  <p class="muted">{{intro}}</p>
+  <form method="post" action="{{action}}" novalidate>
+    <input type="hidden" name="next" value="{{next}}">
+    <div class="field">
+      <label for="username">نام کاربری</label>
+      <input id="username" name="username" autocomplete="username" required
+             autocapitalize="none" spellcheck="false" value="{{username}}" autofocus>
+    </div>
+    <div class="field">
+      <label for="password">رمز عبور</label>
+      <input id="password" name="password" type="password" required
+             autocomplete="current-password">
+    </div>
+    <button class="btn" type="submit" style="width: 100%;">ورود</button>
+  </form>
+  <p class="hint">{{hint}}</p>
+</section>

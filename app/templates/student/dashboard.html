@@ -1,0 +1,29 @@
+{{usage}}
+{{must_change}}
+<div class="grid grid-2">
+  <section class="card">
+    <h2>نشست‌های فعال</h2>
+    <p class="muted">اگر روی چند دستگاه وارد شده‌اید، می‌توانید هر نشست را جداگانه قطع کنید.</p>
+    {{sessions}}
+  </section>
+  <section class="card">
+    <h2>دسترسی سریع</h2>
+    <div class="row">
+      <a class="btn" href="/buy">خرید حجم اضافه</a>
+      <a class="btn btn-secondary" href="/redeem">ثبت کد هدیه</a>
+      <a class="btn btn-secondary" href="/tickets/new">ارسال پیام</a>
+    </div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:1rem 0">
+    <h3>حساب من</h3>
+    <dl class="kv">
+      <dt>نام کاربری</dt><dd class="mono">{{username}}</dd>
+      <dt>وضعیت</dt><dd>{{status_text}}</dd>
+      <dt>آخرین به‌روزرسانی</dt><dd>{{updated}}</dd>
+    </dl>
+  </section>
+</div>
+<section class="card">
+  <div class="row"><h2 style="margin:0">آخرین تراکنش‌ها</h2><span class="spacer"></span>
+    <a href="/history">همه تراکنش‌ها</a></div>
+  {{recent}}
+</section>

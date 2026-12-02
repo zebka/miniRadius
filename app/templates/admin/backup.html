@@ -1,0 +1,35 @@
+<h1>پشتیبان‌گیری و بازیابی</h1>
+
+<div class="grid grid-2">
+  <section class="card">
+    <h2>پشتیبان جدید</h2>
+    <p class="muted">پشتیبان آنلاین با SQLite Backup API در <span class="mono">{{backup_dir}}</span> ساخته می‌شود.</p>
+    <form method="post" action="/admin/backup">
+      <input type="hidden" name="_csrf" value="{{csrf}}">
+      <button class="btn" type="submit">ساخت پشتیبان اکنون</button>
+    </form>
+    <p class="hint">آخرین پشتیبان خودکار: {{last_backup}}</p>
+    <h3 style="margin-top:1rem">دانلود پشتیبان‌ها</h3>
+    {{files}}
+  </section>
+
+  <section class="card">
+    <h2>بازیابی</h2>
+    <form method="post" action="/admin/backup/restore" enctype="multipart/form-data">
+      <input type="hidden" name="_csrf" value="{{csrf}}">
+      <div class="field">
+        <label for="file">فایل .db پشتیبان</label>
+        <input id="file" type="file" name="file" accept=".db,.sqlite,.sqlite3" required>
+      </div>
+      <p class="notice notice-warn">بازیابی، داده‌های فعلی را جایگزین می‌کند. پیش از بازیابی یک پشتیبان تازه بگیرید.</p>
+      <button class="btn btn-danger" type="submit"
+              data-confirm="همه داده‌های فعلی با فایل انتخابی جایگزین می‌شود. ادامه می‌دهید؟">بازیابی</button>
+    </form>
+    <h3 style="margin-top:1.2rem">نگهداری خودکار</h3>
+    <dl class="kv">
+      <dt>حذف گزارش ورود قدیمی</dt><dd>{{prune_days}} روز</dd>
+      <dt>انتقال نشست‌های بسته‌شده</dt><dd>{{archive_days}} روز</dd>
+      <dt>پشتیبان خودکار</dt><dd>هر {{backup_hours}} ساعت</dd>
+    </dl>
+  </section>
+</div>

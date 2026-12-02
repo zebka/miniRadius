@@ -1,0 +1,23 @@
+<div class="card">
+  <div class="usage-head">
+    <div>
+      <span class="muted">باقی‌مانده این دوره</span>
+      <div class="usage-big">{{remaining}}</div>
+    </div>
+    <div class="spacer"></div>
+    <span class="badge badge-{{tone}}">{{status}}</span>
+    <span class="badge">{{group}}</span>
+  </div>
+  <div class="progress tone-{{tone}}" role="progressbar" aria-valuenow="{{percent}}"
+       aria-valuemin="0" aria-valuemax="100" aria-label="مصرف از کل حجم">
+    <span style="width: {{bar_width}}%"></span>
+  </div>
+  <div class="stats">
+    <div class="stat"><span class="label">مصرف‌شده</span><span class="value">{{used}}</span></div>
+    <div class="stat"><span class="label">کل حجم</span><span class="value">{{total}}</span></div>
+    <div class="stat"><span class="label">حجم ماهانه</span><span class="value">{{base}}</span></div>
+    <div class="stat"><span class="label">حجم خریداری‌شده</span><span class="value">{{extra}}</span></div>
+    <div class="stat"><span class="label">سرعت</span><span class="value">{{rate}}</span></div>
+    <div class="stat"><span class="label">شروع دوره</span><span class="value">{{cycle}}</span></div>
+  </div>
+</div>

@@ -1,0 +1,25 @@
+<p><a href="/admin/tickets">← بازگشت به پیام‌ها</a></p>
+<h1>{{subject}}</h1>
+
+<section class="card">
+  <div class="row">
+    <span class="badge">{{status}}</span>
+    <span class="badge">{{category}}</span>
+    <span class="mono">{{username}}</span>
+    <span class="muted">{{created}}</span>
+    {{anonymous}}
+  </div>
+  {{diagnostics}}
+  <div class="messages" style="margin-top:1rem">{{messages}}</div>
+</section>
+
+<section class="card">
+  <h2>پاسخ مدیریت</h2>
+  <form method="post" action="/admin/tickets/{{ticket_id}}">
+    <input type="hidden" name="_csrf" value="{{csrf}}">
+    <div class="field"><textarea name="body" required maxlength="4000" placeholder="متن پاسخ..."></textarea></div>
+    <div class="field"><label for="status">وضعیت</label>
+      <select id="status" name="status">{{statuses}}</select></div>
+    <button class="btn" type="submit">ارسال پاسخ</button>
+  </form>
+</section>

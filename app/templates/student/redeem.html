@@ -1,0 +1,19 @@
+<h1>کد هدیه</h1>
+<p class="muted">کد حجم هدیه (مثلاً از طرف مدرسه یا مناسبت‌ها) را وارد کنید. کدهای تخفیف در صفحه خرید حجم استفاده می‌شوند.</p>
+
+<section class="card">
+  <form method="post" action="/redeem">
+    <input type="hidden" name="_csrf" value="{{csrf}}">
+    <div class="field">
+      <label for="code">کد هدیه</label>
+      <input id="code" name="code" required dir="ltr" placeholder="ABCDE-FGHIJ" autocomplete="off">
+      <div class="hint">حروف بزرگ و کوچک، خط تیره و فاصله اهمیتی ندارد.</div>
+    </div>
+    <button class="btn" type="submit">ثبت کد</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>کدهای استفاده‌شده</h2>
+  {{redeemed}}
+</section>
