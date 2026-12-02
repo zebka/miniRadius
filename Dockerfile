@@ -48,6 +48,8 @@ RUN chmod 755 /usr/local/bin/entrypoint.sh \
     && chmod -R g+rX /opt/miniradius \
     && find /opt/miniradius -name '__pycache__' -type d -prune -exec rm -rf {} +
 
+WORKDIR /opt/miniradius
+
 # Validate the FreeRADIUS configuration at build time with throwaway values.
 RUN set -eux; \
     tmp="$(mktemp -d)"; \

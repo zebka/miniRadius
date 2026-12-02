@@ -31,6 +31,7 @@ services:
       ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
       ZARINPAL_MERCHANT: ${ZARINPAL_MERCHANT:-}
       ZARINPAL_SANDBOX: ${ZARINPAL_SANDBOX:-1}
+      SEED_DEMO: ${SEED_DEMO:-0}
     volumes:
       - radius-data:/data
     ports:

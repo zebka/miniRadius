@@ -8,7 +8,8 @@ spreadsheet.
 Built for MikroTik RouterOS v7 hotspots: CHAP/PAP login, 64-bit volume quotas,
 rate limits, simultaneous-session limits, automatic disconnect when a user runs
 out, online payments through ZarinPal, gift and discount vouchers, tickets and
-an admin panel — all in about **60 MB** (see [Image size](#image-size)).
+an admin panel — all in a **68 MB** image (~15 MB compressed to pull; see
+[Image size](#image-size)).
 
 > The panel is **not** a TLS terminator. Run it behind the bundled Caddy (or
 > your own nginx) container, which is included in `docker-compose.yml`.
@@ -222,24 +223,32 @@ the `PLATFORMS` build arg only fills the image label.
 
 ## Image size
 
-Measured with `docker image ls` on the build host, after a clean build with the
+Measured with Docker 29 on an amd64 build host, after a clean build from the
 same Dockerfile:
 
-| Platform | Compressed image size |
-| --- | --- |
-| linux/amd64 (built and measured here) | **59.9 MB** |
-| linux/arm64 (same package set, same Dockerfile) | **~60 MB** — the arm64 base manifest was not reachable from the build host for a byte-exact number; package sizes on arm64 differ by well under 1 MB |
+| Platform | On disk (`DISK USAGE`) | Compressed (`CONTENT SIZE`) |
+| --- | --- | --- |
+| **linux/arm64** (primary target) | **68.1 MB** | 14.8 MB |
+| linux/amd64 | 59.9 MB | 14.1 MB |
 
-On disk (uncompressed) the main contributors are Alpine itself, Python 3.12
-(~15 MB of standard library plus a 5.8 MB `libpython`), FreeRADIUS modules and
-configuration (~4 MB), timezone data (1.5 MB), and OpenSSL/SQLite. The Python
-standard library was pruned of `test`, `ensurepip`, `idlelib`, `lib2to3`,
-`turtledemo`, `tkinter`, `pydoc_data`, `asyncio` and every `__pycache__`.
+`docker image ls --tree` reports both numbers: *disk usage* is the unpacked
+image on the device (what `docker image ls` traditionally showed), and
+*content size* is the compressed layer bytes a registry pull or an OCI export
+transfers. So a deployment pulls about 15 MB and occupies about 68 MB on an
+arm64 box.
 
-The original target was ~70 MB. It is under that, but it is not a 20 MB
-`FROM scratch` image: FreeRADIUS needs its modules, dictionaries and OpenSSL,
-and the Python standard library is the web backend. Removing Python would mean
-a different stack, not a smaller version of this one.
+The original target was ~70 MB. The primary arm64 image is 68.1 MB, under the
+target but not by much. On disk the main contributors are Alpine itself,
+Python 3.12 (~15 MB of standard library plus a 5.8 MB `libpython`), FreeRADIUS
+modules and configuration (~4 MB), timezone data (1.5 MB), and
+OpenSSL/SQLite. The Python standard library was pruned of `test`, `ensurepip`,
+`idlelib`, `lib2to3`, `turtledemo`, `tkinter`, `pydoc_data`, `asyncio` and
+every `__pycache__`.
+
+It is not a 20 MB `FROM scratch` image: FreeRADIUS needs its modules,
+dictionaries and OpenSSL, and the Python standard library is the web backend.
+Removing Python would mean a different stack, not a smaller version of this
+one.
 
 ## Tests
 

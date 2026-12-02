@@ -36,6 +36,7 @@ services:
       BACKUP_INTERVAL: ${BACKUP_INTERVAL:-86400}
       PRUNE_DAYS: ${PRUNE_DAYS:-30}
       ARCHIVE_DAYS: ${ARCHIVE_DAYS:-120}
+      SEED_DEMO: ${SEED_DEMO:-0}
     volumes:
       - radius-data:/data
     ports:
