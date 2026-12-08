@@ -39,7 +39,8 @@ def build_router() -> web.Router:
 
 
 # --------------------------------------------------------------------- helpers
-def _login_page(req, error: str = "", username: str = "") -> web.Response:
+def _login_page(req, error: str = "", username: str = "",
+                status: int = 200, retry_after: int = 0) -> web.Response:
     body = render("login.html",
                   heading="ورود به سامانه اینترنت",
                   intro="برای مشاهده حجم باقی‌مانده و مدیریت حساب، با نام کاربری و رمز Hotspot وارد شوید.",
@@ -48,7 +49,10 @@ def _login_page(req, error: str = "", username: str = "") -> web.Response:
                   hint="اعداد فارسی/عربی به‌طور خودکار به عدد لاتین تبدیل می‌شوند.",
                   username=esc(username))
     flash = f'<div class="flash flash-err">{esc(error)}</div>' if error else ""
-    return web.html(pages.layout("ورود", body, flash=flash))
+    resp = web.html(pages.layout("ورود", body, flash=flash), status)
+    if retry_after:
+        resp.headers.append(("Retry-After", str(int(retry_after))))
+    return resp
 
 
 def _tx_table(rows) -> Safe:
@@ -166,19 +170,28 @@ def login_submit(req, app):
     conn = app.conn
     username = normalize_text(req.get("username")).lower()
     password = normalize_text(req.get("password"))
-    session.throttle(app.cfg, app.limiter, "login-ip", req.client_ip)
-    session.throttle(app.cfg, app.limiter, "login-user", f"{req.client_ip}:{username}")
+    buckets = [("login-ip", req.client_ip), ("login-user", f"{req.client_ip}:{username}")]
+    wait = session.login_wait(app.limiter, buckets, app.cfg.login_limit, app.cfg.login_window)
+    if wait:
+        log.warning("student login locked user=%s ip=%s wait=%ss", username, req.client_ip, wait)
+        return _login_page(
+            req,
+            "ورود موقتاً قفل شده است، چون تلاش‌های ناموفق بیش از حد مجاز بوده است. "
+            f"{fmt.fa_digits(wait)} ثانیه دیگر دوباره امتحان کنید؛ تا آن زمان حتی رمز درست هم پذیرفته نمی‌شود.",
+            username, status=429, retry_after=wait)
     sub = db.get_subscriber(conn, username)
     stored = db.password_hash(conn, username) if username else None
     if sub is not None and stored is not None and hmac.compare_digest(stored, password):
-        app.limiter.reset("login-ip", req.client_ip)
-        app.limiter.reset("login-user", f"{req.client_ip}:{username}")
+        session.login_ok(app.limiter, buckets)
         resp = web.redirect(safe_next(req.get("next") or req.query("next"), "/"), 303)
         session.issue(app.cfg, req, resp, "student", username, stored, app.cfg.session_ttl)
         log.info("student login ok user=%s ip=%s", username, req.client_ip)
         return resp
-    log.info("student login failed user=%s ip=%s", username, req.client_ip)
-    return _login_page(req, "نام کاربری یا رمز عبور درست نیست.", username)
+    session.login_failed(app.limiter, buckets)
+    left = session.login_left(app.limiter, buckets, app.cfg.login_limit, app.cfg.login_window)
+    hint = f" {fmt.fa_digits(left)} تلاش دیگر باقی مانده است." if left <= 2 else ""
+    log.info("student login failed user=%s ip=%s left=%s", username, req.client_ip, left)
+    return _login_page(req, "نام کاربری یا رمز عبور درست نیست." + hint, username)
 
 
 def logout(req, app):

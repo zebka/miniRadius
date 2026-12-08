@@ -78,6 +78,24 @@ class AdminSecurityTest(unittest.TestCase):
             "SELECT COUNT(*) FROM audit_log WHERE action='backup.restore' "
             "AND result='ok'"), 0)
 
+    def test_admin_login_distinguishes_wrong_password_from_lockout(self):
+        app = make_app(make_cfg())
+        wrong = app.dispatch(make_request("POST", "/admin/login", form={
+            "username": "admin", "password": "bad"}))
+        self.assertEqual(wrong.status, 200)
+        self.assertIn("رمز مدیر درست نیست".encode(), wrong.body)
+        self.assertNotIn("قفل".encode(), wrong.body)
+
+        for _ in range(5):
+            app.dispatch(make_request("POST", "/admin/login", form={
+                "username": "admin", "password": "bad"}))
+        locked = app.dispatch(make_request("POST", "/admin/login", form={
+            "username": "admin", "password": "AdminPass123"}))
+        self.assertEqual(locked.status, 429)
+        self.assertIn("قفل شده است".encode(), locked.body)
+        self.assertTrue(any(key.lower() == "retry-after"
+                            for key, _value in locked.headers))
+
     def test_admin_can_change_emergency_settings(self):
         resp = self.app.dispatch(make_request("POST", "/admin/settings", form={
             "_csrf": self.csrf, "seconds": "120", "megabytes": "10",

@@ -20,6 +20,9 @@ from .xlsx import read_csv, read_xlsx, write_csv, write_xlsx
 
 log = logging.getLogger("miniradius.admin")
 PER_PAGE = 40
+# Admin logins are stricter than student logins; only failures count.
+ADMIN_LOGIN_LIMIT = 6
+ADMIN_LOGIN_WINDOW = 300
 
 
 def build_router() -> web.Router:
@@ -81,7 +84,8 @@ def _page(req, app, title: str, content: str, active: str, payload, admin,
                                  pages.flash_from(req) + extra_flash), status)
 
 
-def _login_page(req, error: str = "", username: str = "") -> web.Response:
+def _login_page(req, error: str = "", username: str = "",
+                status: int = 200, retry_after: int = 0) -> web.Response:
     body = render("login.html",
                   heading="ورود به پنل مدیریت",
                   intro="این بخش مخصوص مدیران است. رمز مدیر با رمز کاربران Hotspot متفاوت است.",
@@ -90,7 +94,10 @@ def _login_page(req, error: str = "", username: str = "") -> web.Response:
                   hint="دسترسی به این صفحه در سطح پروکسی و فایروال محدود می‌شود.",
                   username=esc(username))
     flash = f'<div class="flash flash-err">{esc(error)}</div>' if error else ""
-    return web.html(pages.layout("ورود مدیر", body, flash=flash))
+    resp = web.html(pages.layout("ورود مدیر", body, flash=flash), status)
+    if retry_after:
+        resp.headers.append(("Retry-After", str(int(retry_after))))
+    return resp
 
 
 def _tx_table(rows) -> Safe:
@@ -133,11 +140,18 @@ def login_submit(req, app):
     conn = app.conn
     username = normalize_text(req.get("username"))[:64]
     password = normalize_text(req.get("password"))
-    session.throttle(app.cfg, app.limiter, "admin-ip", req.client_ip, 6, 300)
-    session.throttle(app.cfg, app.limiter, "admin-user", username, 6, 300)
+    buckets = [("admin-ip", req.client_ip), ("admin-user", username)]
+    wait = session.login_wait(app.limiter, buckets, ADMIN_LOGIN_LIMIT, ADMIN_LOGIN_WINDOW)
+    if wait:
+        log.warning("admin login locked user=%s ip=%s wait=%ss", username, req.client_ip, wait)
+        return _login_page(
+            req,
+            "ورود موقتاً قفل شده است، چون تلاش‌های ناموفق بیش از حد مجاز بوده است. "
+            f"{fmt.fa_digits(wait)} ثانیه دیگر دوباره امتحان کنید؛ تا آن زمان حتی رمز درست هم پذیرفته نمی‌شود.",
+            username, status=429, retry_after=wait)
     admin = db.q1(conn, "SELECT * FROM admins WHERE username = ?", (username,))
     if admin is not None and verify_password(password, admin["password_hash"]):
-        app.limiter.reset("admin-ip", req.client_ip)
+        session.login_ok(app.limiter, buckets)
         resp = web.redirect(safe_next(req.get("next") or req.query("next"), "/admin"), 303)
         session.issue(app.cfg, req, resp, "admin", username,
                       admin["password_hash"], app.cfg.admin_session_ttl)
@@ -146,8 +160,11 @@ def login_submit(req, app):
             db.add_audit(conn, username, "login", "", None, req.client_ip)
         log.info("admin login ok user=%s ip=%s", username, req.client_ip)
         return resp
-    log.warning("admin login failed user=%s ip=%s", username, req.client_ip)
-    return _login_page(req, "نام کاربری یا رمز مدیر درست نیست.", username)
+    session.login_failed(app.limiter, buckets)
+    left = session.login_left(app.limiter, buckets, ADMIN_LOGIN_LIMIT, ADMIN_LOGIN_WINDOW)
+    hint = f" {fmt.fa_digits(left)} تلاش دیگر باقی مانده است." if left <= 2 else ""
+    log.warning("admin login failed user=%s ip=%s left=%s", username, req.client_ip, left)
+    return _login_page(req, "نام کاربری یا رمز مدیر درست نیست." + hint, username)
 
 
 def logout(req, app):

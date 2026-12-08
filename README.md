@@ -200,7 +200,7 @@ ones; the table lists every variable the app reads.
 | `BIND` / `PORT` | `0.0.0.0` / `8080` | Portal listen address. |
 | `SESSION_TTL` | `28800` | Student session lifetime, seconds. |
 | `ADMIN_SESSION_TTL` | `7200` | Admin session lifetime, seconds. |
-| `LOGIN_RATE_LIMIT` / `LOGIN_RATE_WINDOW` | `8` / `300` | Login attempts per window. |
+| `LOGIN_RATE_LIMIT` / `LOGIN_RATE_WINDOW` | `8` / `300` | Failed logins per window before a temporary lockout (a correct password is never counted; the admin panel uses a stricter 6/300). |
 | `CHECKOUT_RATE_LIMIT` / `CHECKOUT_RATE_WINDOW` | `10` / `600` | Checkout attempts per window. |
 | `ADMIN_BOOTSTRAP_USER` / `..._PASSWORD` | `admin` / empty | First admin; random password printed when empty. |
 | `DEFAULT_GROUP` | `default` | Group created on first boot. |

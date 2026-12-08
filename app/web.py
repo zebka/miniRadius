@@ -28,10 +28,11 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 class HTTPError(Exception):
-    def __init__(self, status: int, message: str = ""):
+    def __init__(self, status: int, message: str = "", retry_after: int = 0):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.retry_after = retry_after
 
 
 class Redirect(Exception):
@@ -263,7 +264,10 @@ class App:
             req.params = params
             return handler(req, self, **params)
         except HTTPError as exc:
-            return html(render_error(exc.status, exc.message or default_message(exc.status)), exc.status)
+            resp = html(render_error(exc.status, exc.message or default_message(exc.status)), exc.status)
+            if exc.retry_after:
+                resp.headers.append(("Retry-After", str(int(exc.retry_after))))
+            return resp
         except Redirect as exc:
             return redirect(exc.location, exc.status)
         except Exception:  # pragma: no cover - defensive

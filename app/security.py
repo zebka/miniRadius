@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import re
 import threading
 import time
@@ -195,6 +196,33 @@ class RateLimiter:
     def reset(self, bucket: str, key: str) -> None:
         with self._lock:
             self._hits.pop((bucket, key), None)
+
+    def hit(self, bucket: str, key: str) -> None:
+        """Record one event (for example a failed login) for the bucket."""
+        with self._lock:
+            self._hits.setdefault((bucket, key), []).append(time.monotonic())
+
+    def count(self, bucket: str, key: str, window: int) -> int:
+        """Events still inside the sliding window."""
+        now = time.monotonic()
+        cutoff = now - window
+        with self._lock:
+            hits = [t for t in self._hits.get((bucket, key), ()) if t > cutoff]
+            self._hits[(bucket, key)] = hits
+            return len(hits)
+
+    def retry_after(self, bucket: str, key: str, limit: int, window: int) -> int:
+        """Seconds until another event is allowed; 0 means allowed right now."""
+        if limit <= 0:
+            return 0
+        now = time.monotonic()
+        cutoff = now - window
+        with self._lock:
+            hits = [t for t in self._hits.get((bucket, key), ()) if t > cutoff]
+            self._hits[(bucket, key)] = hits
+            if len(hits) < limit:
+                return 0
+            return max(1, int(math.ceil(hits[0] + window - now)))
 
 
 # --------------------------------------------------------------------------

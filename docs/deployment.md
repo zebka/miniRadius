@@ -256,6 +256,8 @@ verbose.
 | Login works, all pages redirect to `/login` | Secure cookie over plain HTTP | Use `https://` or the proxy; check `PUBLIC_BASE_URL` and `TRUSTED_PROXIES`. |
 | Admin page returns 403 | `ADMIN_ALLOWED_CIDRS` does not include you | Add your management CIDR, or empty it to disable. |
 | Rate limit reports your proxy's IP | Proxy not in `TRUSTED_PROXIES` | Add the proxy network. |
+| Login page says the login is temporarily locked (HTTP 429, `Retry-After`) | Too many *failed* logins for that IP/account in `LOGIN_RATE_WINDOW` | Wait for the shown seconds. A correct password is never counted, and the message differs from "wrong username or password". |
+| Login page says the username or password is wrong | Bad credentials only | Nothing is locked; the last two attempts show how many tries are left before the lockout. |
 | Payments return `-9` / `-10` | Merchant ID or sandbox mismatch | Check `ZARINPAL_MERCHANT`, `ZARINPAL_SANDBOX`, and the callback URL in ZarinPal. |
 | "already verified" on every callback | Expected for replays | The first callback credits; later ones must not. |
 | Kick log `ok=False` | `MIKROTIK_IP` wrong, 3799 blocked, or source address does not match `/radius` | Test with `radclient`, check `/radius incoming` and the firewall. |

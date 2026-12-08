@@ -95,6 +95,32 @@ class WebFlowTest(unittest.TestCase):
                                               form={"username": "ali", "password": "Secret123"}))
         self.assertEqual(resp.status, 429)
 
+    def test_wrong_password_and_lockout_are_different(self):
+        db.create_user(self.app.conn, "ali", "Secret123")
+        wrong = self.app.dispatch(make_request("POST", "/login",
+                                               form={"username": "ali", "password": "wrong"}))
+        self.assertEqual(wrong.status, 200)
+        self.assertIn("رمز عبور درست نیست".encode(), wrong.body)
+        self.assertNotIn("قفل".encode(), wrong.body)
+
+        for _ in range(self.cfg.login_limit - 1):
+            self.app.dispatch(make_request("POST", "/login",
+                                           form={"username": "ali", "password": "wrong"}))
+        locked = self.app.dispatch(make_request("POST", "/login",
+                                                form={"username": "ali", "password": "wrong"}))
+        self.assertEqual(locked.status, 429)
+        self.assertIn("قفل شده است".encode(), locked.body)
+        self.assertIn("ثانیه".encode(), locked.body)
+        retry = [value for key, value in locked.headers if key.lower() == "retry-after"]
+        self.assertEqual(len(retry), 1)
+        self.assertGreater(int(retry[0]), 0)
+
+    def test_successful_logins_do_not_hit_the_limit(self):
+        db.create_user(self.app.conn, "ali", "Secret123")
+        for _ in range(self.cfg.login_limit + 2):
+            resp = self.login()
+            self.assertEqual(resp.status, 303)
+
     def test_login_with_persian_digits_normalised(self):
         db.create_user(self.app.conn, "ali", "Secret123")
         # Persian digits in the username and password fields are converted.

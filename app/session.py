@@ -111,10 +111,39 @@ def check_csrf(cfg, req, payload) -> None:
 
 def throttle(cfg, limiter, bucket: str, key: str,
              limit: int | None = None, window: int | None = None) -> None:
-    if not limiter.allow(bucket, key, limit or cfg.login_limit, window or cfg.login_window):
-        raise HTTPError(429, "تلاش‌های بیش از حد. چند دقیقه بعد دوباره امتحان کنید.")
+    limit = limit or cfg.login_limit
+    window = window or cfg.login_window
+    wait = limiter.retry_after(bucket, key, limit, window)
+    if wait:
+        raise HTTPError(429, f"درخواست‌های بیش از حد مجاز. {wait} ثانیه دیگر دوباره امتحان کنید.",
+                        retry_after=wait)
+    limiter.hit(bucket, key)
+
+
+# ----------------------------------------------------------- login throttling
+# Only *failed* logins count towards the limit: a correct password always
+# works, and a locked account answers with 429 instead of "wrong password" so
+# the two situations can be told apart.
+def login_wait(limiter, buckets, limit: int, window: int) -> int:
+    return max((limiter.retry_after(b, k, limit, window) for b, k in buckets), default=0)
+
+
+def login_left(limiter, buckets, limit: int, window: int) -> int:
+    used = max((limiter.count(b, k, window) for b, k in buckets), default=0)
+    return max(0, limit - used)
+
+
+def login_failed(limiter, buckets) -> None:
+    for bucket, key in buckets:
+        limiter.hit(bucket, key)
+
+
+def login_ok(limiter, buckets) -> None:
+    for bucket, key in buckets:
+        limiter.reset(bucket, key)
 
 
 __all__ = ["LoginRequired", "issue", "read", "clear", "current_student",
            "require_student", "current_admin", "require_admin", "csrf_for",
-           "check_csrf", "throttle", "fingerprint"]
+           "check_csrf", "throttle", "fingerprint", "login_wait", "login_left",
+           "login_failed", "login_ok"]
