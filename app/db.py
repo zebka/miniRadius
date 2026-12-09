@@ -312,7 +312,7 @@ CREATE TABLE IF NOT EXISTS kicks (
     -- state is the state machine; done is the open/closed flag used by the
     -- supervisor loop (1 == pending/sent/acked/failed/expired terminal).
     state         TEXT    NOT NULL DEFAULT 'pending'
-                  CHECK (state IN ('pending','sent','acked','failed','expired')),
+                  CHECK (state IN ('pending','sent','acked','failed','expired','void')),
     done          INTEGER NOT NULL DEFAULT 0,
     attempts      INTEGER NOT NULL DEFAULT 0,
     last_error    TEXT    NOT NULL DEFAULT '',
@@ -444,12 +444,15 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_radacct_au AFTER UPDATE ON radacct
 WHEN NEW.username <> ''
 BEGIN
+    -- Each direction's delta is clamped at zero: a stale or out-of-order
+    -- interim packet (or a NAS counter reset inside the same row) must
+    -- never refund quota by moving the absolute counters backwards.
     UPDATE subscribers
        SET used_bytes = used_bytes
-           + (COALESCE(NEW.acctinputgigawords, 0)  * 4294967296 + COALESCE(NEW.acctinputoctets, 0))
-           - (COALESCE(OLD.acctinputgigawords, 0)  * 4294967296 + COALESCE(OLD.acctinputoctets, 0))
-           + (COALESCE(NEW.acctoutputgigawords, 0) * 4294967296 + COALESCE(NEW.acctoutputoctets, 0))
-           - (COALESCE(OLD.acctoutputgigawords, 0) * 4294967296 + COALESCE(OLD.acctoutputoctets, 0)),
+           + MAX(0, (COALESCE(NEW.acctinputgigawords, 0)  * 4294967296 + COALESCE(NEW.acctinputoctets, 0))
+                  - (COALESCE(OLD.acctinputgigawords, 0)  * 4294967296 + COALESCE(OLD.acctinputoctets, 0)))
+           + MAX(0, (COALESCE(NEW.acctoutputgigawords, 0) * 4294967296 + COALESCE(NEW.acctoutputoctets, 0))
+                  - (COALESCE(OLD.acctoutputgigawords, 0) * 4294967296 + COALESCE(OLD.acctoutputoctets, 0))),
            updated_at = datetime('now')
      WHERE username = NEW.username;
 
@@ -638,6 +641,40 @@ def init_db(db_path: str, default_group: str = "default",
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_radacct_uniqueid "
             "ON radacct(acctuniqueid) WHERE acctuniqueid <> ''")
+
+        # kicks.state gained the 'void' terminal state (policy kick
+        # revalidation). SQLite cannot ALTER a CHECK constraint, so rebuild
+        # the small table once when an older definition is present.
+        kicks_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'kicks'"
+        ).fetchone()
+        if kicks_row is not None and "'void'" not in (kicks_row[0] or ""):
+            conn.execute("ALTER TABLE kicks RENAME TO kicks_old")
+            conn.execute(
+                """CREATE TABLE kicks (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username      TEXT    NOT NULL,
+                    acctsessionid TEXT    NOT NULL DEFAULT '',
+                    reason        TEXT    NOT NULL DEFAULT 'quota',
+                    state         TEXT    NOT NULL DEFAULT 'pending'
+                                  CHECK (state IN ('pending','sent','acked','failed','expired','void')),
+                    done          INTEGER NOT NULL DEFAULT 0,
+                    attempts      INTEGER NOT NULL DEFAULT 0,
+                    last_error    TEXT    NOT NULL DEFAULT '',
+                    last_attempt_at TEXT,
+                    created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+                    finished_at   TEXT
+                )""")
+            conn.execute(
+                "INSERT INTO kicks (id, username, acctsessionid, reason, state,"
+                " done, attempts, last_error, last_attempt_at, created_at, finished_at)"
+                " SELECT id, username, acctsessionid, reason, state, done, attempts,"
+                " last_error, last_attempt_at, created_at, finished_at FROM kicks_old")
+            conn.execute("DROP TABLE kicks_old")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_kicks_open ON kicks(done, id)")
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_kicks_live "
+                "ON kicks(username) WHERE done = 0")
 
         with transaction(conn):
             conn.execute(

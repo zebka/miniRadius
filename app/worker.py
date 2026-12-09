@@ -63,6 +63,36 @@ def heartbeat(conn, stats: dict | None = None) -> None:
 
 
 # -------------------------------------------------------------------- kicks
+_POLICY_KICK_REASONS = {"disabled", "quota-exhausted", "emergency-expired"}
+
+
+def _kick_still_needed(conn, row) -> bool:
+    """Re-check policy kicks against current state right before sending.
+
+    An admin may re-enable (or a payment may re-credit) a user between the
+    kick being enqueued and the worker picking it up; disconnecting them
+    anyway would drop a now-legitimate session. Manual/payment kicks are
+    deliberate operator actions and always fire.
+    """
+    sub = db.get_subscriber(conn, row["username"])
+    if sub is None:
+        return True  # deleted user: still disconnect any orphan session
+    if row["acctsessionid"]:
+        sess = db.q1(conn,
+                     "SELECT acctstoptime FROM radacct WHERE acctsessionid = ?"
+                     " AND username = ? ORDER BY radacctid DESC LIMIT 1",
+                     (row["acctsessionid"], row["username"]))
+        if sess is not None and sess["acctstoptime"]:
+            return False  # session already stopped
+    if row["reason"] in _POLICY_KICK_REASONS:
+        if not sub["enabled"]:
+            return True
+        if emergency.active(sub):
+            return False
+        return int(sub["used_bytes"]) >= int(sub["base_quota_bytes"]) + int(sub["extra_quota_bytes"])
+    return True
+
+
 def process_kicks(cfg, conn, limit: int = 20) -> int:
     """Send CoA Disconnect-Requests due to the kick state machine."""
     rows = db.q(
@@ -74,6 +104,16 @@ def process_kicks(cfg, conn, limit: int = 20) -> int:
         (MAX_KICK_ATTEMPTS, f"-{KICK_COOLDOWN_SECONDS} seconds", limit))
     handled = 0
     for row in rows:
+        if not _kick_still_needed(conn, row):
+            conn.execute(
+                "UPDATE kicks SET done = 1, state = 'void',"
+                " finished_at = datetime('now'), last_attempt_at = datetime('now')"
+                " WHERE id = ?",
+                (row["id"],))
+            handled += 1
+            log.info("kick %s voided (no longer needed, reason=%s)",
+                     row["username"], row["reason"])
+            continue
         result = radius.send_disconnect(cfg, row["username"], row["acctsessionid"] or "")
         attempts = int(row["attempts"]) + 1
         if result.ok:
@@ -123,6 +163,19 @@ def enforce(conn) -> dict[str, int]:
 
 # --------------------------------------------------------------- maintenance
 def prune(conn, prune_days: int = 30, archive_days: int = 120) -> dict:
+    # Zombie sessions: a NAS that lost power (or a Stop packet we never got)
+    # leaves rows that look online forever, are never archived and keep
+    # getting re-kicked. Interim updates refresh acctupdatetime at least
+    # every few minutes on any live session, so a day without an update is
+    # conclusive. Counters do not change here, so usage stays exact.
+    zombies = conn.execute(
+        """UPDATE radacct SET acctstoptime = datetime('now'),
+               acctterminatecause = COALESCE(acctterminatecause, 'Zombie-Timeout')
+             WHERE acctstoptime IS NULL AND acctupdatetime IS NOT NULL
+               AND acctupdatetime < datetime('now', '-1 day')""").rowcount
+    if zombies:
+        log.warning("prune: closed %s zombie session(s) with no interim update for a day",
+                    zombies)
     authrows = conn.execute(
         "DELETE FROM radpostauth WHERE authdate < datetime('now', ?)",
         (f"-{int(prune_days)} days",)).rowcount
@@ -140,7 +193,7 @@ def prune(conn, prune_days: int = 30, archive_days: int = 120) -> dict:
     conn.execute("DELETE FROM kicks WHERE done = 1 AND created_at < datetime('now', '-30 days')")
     if authrows or moves or removed:
         log.info("prune: postauth=%s archived=%s removed=%s", authrows, moves, removed)
-    return {"postauth": authrows, "archived": moves, "removed": removed}
+    return {"postauth": authrows, "archived": moves, "removed": removed, "zombies": zombies}
 
 
 # -------------------------------------------------------------------- backup

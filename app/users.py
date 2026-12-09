@@ -239,14 +239,34 @@ def run_cycle_rollovers(conn) -> int:
         next_reset = row["next_reset_jalali"] or jalali.add_jalali_months(anchor, months)
         # Legacy day-based groups still roll over even if the Jalali date is ahead.
         legacy = str(row["cycle_start"] or "") <= db.days_ago(int(row["billing_cycle_days"] or 30))
-        if today >= next_reset or (not row["next_reset_jalali"] and legacy):
+        if not (today >= next_reset or (not row["next_reset_jalali"] and legacy)):
+            continue
+        if row["next_reset_jalali"]:
+            # Advance along the *scheduled* boundaries, not from today: a
+            # worker outage spanning several cycles must not permanently
+            # shift the subscriber's anniversary (and must reset only once).
+            boundary = next_reset
+            upcoming = next_reset
+            for _ in range(1200):
+                if upcoming > today:
+                    break
+                boundary = upcoming
+                upcoming = jalali.add_jalali_months(upcoming, months)
+            new_start, new_next = boundary, upcoming
+        else:
+            new_start = today
+            new_next = jalali.add_jalali_months(today, months)
+        # Reset, re-anchor and kick atomically: a crash between the steps
+        # previously reset usage twice (wiping paid volume credited in
+        # between) or lost the kick entirely.
+        with db.transaction(conn):
             db.reset_usage(conn, row["username"], cycle_start=db.utc_now())
             conn.execute(
                 "UPDATE subscribers SET cycle_start_jalali = ?, next_reset_jalali = ? "
                 "WHERE username = ?",
-                (today, jalali.add_jalali_months(today, months), row["username"]))
+                (new_start, new_next, row["username"]))
             db.enqueue_kick(conn, row["username"], reason="cycle-reset")
-            count += 1
+        count += 1
     return count
 
 

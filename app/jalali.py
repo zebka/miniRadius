@@ -57,8 +57,19 @@ def jalali_to_gregorian(jy: int, jm: int, jd: int) -> tuple[int, int, int]:
     raise ValueError("تاریخ شمسی نامعتبر است.")
 
 def is_leap(jy: int) -> bool:
-    """True when the Jalali year has 366 days (simple astronomical cycle)."""
-    return ((jy - 474) % 2820 + 474 + 38) * 682 % 2806 < 682
+    """True when the Jalali year has 366 days.
+
+    Derived from the conversion functions themselves (Nowruz-to-Nowruz
+    length) instead of a separate 2820-year formula: the two rules used to
+    disagree from 1407 onward, so e.g. 1407-12-30 validated but crashed the
+    converter, and real leap days were rejected as invalid.
+    """
+    try:
+        start = date(*jalali_to_gregorian(jy, 1, 1))
+        end = date(*jalali_to_gregorian(jy + 1, 1, 1))
+    except ValueError:
+        return ((jy - 474) % 2820 + 474 + 38) * 682 % 2806 < 682
+    return (end - start).days == 366
 
 
 def month_days(jy: int, jm: int) -> int:

@@ -75,6 +75,20 @@ def require_student(cfg, req, conn):
     payload, sub = current_student(cfg, req, conn)
     if sub is None:
         raise LoginRequired("/login", req.path)
+    # Forced password change is a gate, not an advisory banner: until the
+    # password is changed, every student page except the change form (and
+    # logout, so the user is never trapped) bounces to /password.
+    if sub["must_change_password"] and req.path not in ("/password", "/logout"):
+        raise Redirect("/password?m=" + quote(
+            "ابتدا رمز عبور خود را تغییر دهید.", safe=""), 303)
+    # A disabled account keeps only the payment surface: buying a package
+    # re-enables it (see payments._credit), but tickets, history, redeeming
+    # gifts and session control stay closed until an admin re-enables it.
+    if not sub["enabled"] and req.path not in ("/buy", "/emergency",
+                                               "/password", "/logout"):
+        raise Redirect("/buy?m=" + quote(
+            "حساب شما غیرفعال است؛ برای فعال‌سازی مجدد، بسته خریداری کنید.",
+            safe=""), 303)
     return payload, sub
 
 
