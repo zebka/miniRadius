@@ -11,7 +11,7 @@ import secrets
 import time
 from dataclasses import dataclass
 
-from . import db, jalali
+from . import db, emergency, jalali
 from .security import normalize_code
 
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
@@ -85,11 +85,11 @@ def redeem_gift(conn, username: str, code: str) -> RedeemResult:
             return RedeemResult(False, "ظرفیت این کد تکمیل شده است.")
 
         grant = int(voucher["gift_bytes"])
-        conn.execute(
-            """UPDATE subscribers SET extra_quota_bytes = extra_quota_bytes + ?,
-                      enabled = 1, updated_at = datetime('now')
-                WHERE username = ?""",
-            (grant, username))
+        # All credit paths settle through the same function: an active
+        # Emergency Pass is cleared and its overshoot covered, exactly as
+        # on the payment path, instead of leaving the reply capped at the
+        # emergency rate until the pass expires.
+        emergency.settle_payment(conn, username, grant)
         conn.execute(
             "INSERT INTO voucher_redemptions (voucher_id, username) VALUES (?, ?)",
             (voucher["id"], username))

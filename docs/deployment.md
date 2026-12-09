@@ -130,7 +130,17 @@ docker compose -f docker-compose.nginx.yml up -d
 
 Edit `server_name` in `proxy/nginx.conf` to match `PUBLIC_BASE_URL`. The sample
 already overwrites `X-Forwarded-For` with `$remote_addr`; do not change it to
-`$proxy_add_x_forwarded_for`, or a client can choose its own address.
+`$proxy_add_x_forwarded_for`, or a client can choose its own address. It also
+resolves the upstream per request (`resolver 127.0.0.11`), so recreating only
+the app container does not strand nginx on a dead IP. Create the certs
+directory first if it is missing: `mkdir -p proxy/certs` (the repo ships an
+empty `.gitkeep` there), then place `fullchain.pem` and `privkey.pem` inside.
+
+> The nginx stack is a separate Compose project (`miniradius-nginx`), so its
+> data volume is `miniradius-nginx_radius-data` — switching stacks starts with
+> an empty database unless you copy/rename the volume:
+> `docker volume ls` to see both, then copy `/data` between them while both
+> stacks are stopped (or just restore a backup on the new stack).
 
 ### An existing reverse proxy
 
@@ -273,7 +283,7 @@ Useful one-liners:
 
 ```bash
 docker compose exec miniradius radiusd -XC -d /etc/raddb        # config check
-docker compose exec miniradius sqlite3 /data/radius.db '.tables'
+docker compose exec miniradius python3 -c "import sqlite3; print(sqlite3.connect('/data/radius.db').execute(\"SELECT name FROM sqlite_master WHERE type='table' ORDER BY name\").fetchall())"
 docker compose exec miniradius python3 -m app.cli kick student01
 docker compose logs --tail=200 miniradius
 ```

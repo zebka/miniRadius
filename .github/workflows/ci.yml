@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile everything
+        run: python -m compileall -q app tests scripts
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t .
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shellcheck entrypoint and scripts
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          shellcheck entrypoint.sh scripts/*.sh
+
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      RADIUS_SECRET: ci-only-secret-for-validation-0000
+      NAS_CLIENT_CIDR: 192.0.2.1/32
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose files
+        run: |
+          docker compose config -q
+          docker compose -f docker-compose.nginx.yml config -q
+      - name: Build image (runs radiusd -XC config validation)
+        run: docker build -t miniradius:ci .

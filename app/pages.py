@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import time
 from urllib.parse import quote
 
 from . import fmt
@@ -9,18 +12,45 @@ from .render import Safe, esc, render
 from .web import Redirect, redirect
 
 
-def redirect_with(path: str, message: str = "", ok: bool = True) -> Redirect:
+def _flash_signature(secret: bytes, exp: int, tone: str, message: str) -> str:
+    return hmac.new(secret, f"flash|{exp}|{tone}|{message}".encode("utf-8"),
+                    hashlib.sha256).hexdigest()
+
+
+def redirect_with(path: str, message: str = "", ok: bool = True, cfg=None) -> Redirect:
+    """PRG redirect carrying a signed, short-lived flash message.
+
+    The message used to travel as a bare ``?m=`` parameter, so anyone could
+    link a logged-in victim to our own domain with arbitrary text rendered
+    as a trusted system notice. With ``cfg`` the flash is HMAC-signed and
+    expires after two minutes; ``flash_from`` drops anything else.
+    """
     if message:
         sep = "&" if "?" in path else "?"
-        path = f"{path}{sep}m={quote(message)}&t={'ok' if ok else 'err'}"
+        tone = "ok" if ok else "err"
+        path = f"{path}{sep}m={quote(message)}&t={tone}"
+        if cfg is not None:
+            exp = int(time.time()) + 120
+            path += f"&exp={exp}&s={_flash_signature(cfg.secret_key, exp, tone, message)}"
     return redirect(path, 303)
 
 
-def flash_from(req) -> str:
+def flash_from(req, cfg=None) -> str:
     message = req.query("m")
     if not message:
         return ""
     tone = "ok" if req.query("t", "ok") == "ok" else "err"
+    if cfg is not None:
+        sig = req.query("s")
+        try:
+            exp = int(req.query("exp"))
+        except ValueError:
+            return ""
+        if not sig or exp < int(time.time()):
+            return ""
+        expected = _flash_signature(cfg.secret_key, exp, tone, message)
+        if not hmac.compare_digest(expected.encode("utf-8"), sig.encode("utf-8")):
+            return ""
     return f'<div class="flash flash-{tone}" role="status">{esc(message)}</div>'
 
 

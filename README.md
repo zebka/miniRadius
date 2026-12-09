@@ -9,9 +9,9 @@ Built for MikroTik RouterOS v7 hotspots: CHAP/PAP login, 64-bit volume quotas,
 rate limits, simultaneous-session limits, automatic disconnect when a user runs
 out, a 5-minute / 25 MB Emergency Payment Pass, online payments through
 ZarinPal, gift and discount vouchers, tickets and an admin panel — all in a
-**68 MB** image (~15 MB compressed to pull; see [Image size](#image-size)).
+**~62 MB** image (~14 MB compressed to pull; see [Image size](#image-size)).
 FreeRADIUS is pinned to Alpine's official **3.0.27** package (3.x, CVE-2024-3596
-fix included); `tini` is PID 1; money is integer IRR throughout; billing cycles
+fix included; the Alpine 3.22 base image is pinned by digest); `tini` is PID 1; money is integer IRR throughout; billing cycles
 and coupon expiry use a pure-Python Jalali calendar in `Asia/Tehran`.
 
 > The panel is **not** a TLS terminator. Run it behind the bundled Caddy (or
@@ -247,24 +247,23 @@ the `PLATFORMS` build arg only fills the image label.
 
 ## Image size
 
-Measured on an amd64 build host with Docker 29, from the same Dockerfile:
+Measured on an amd64 build host with Docker 29, from the current Dockerfile
+(Alpine 3.22, pinned by digest):
 
 | Platform | Image size (`docker image ls`) | Transfer (`docker save`) |
 | --- | --- | --- |
-| **linux/arm64** (primary target) | **68.4 MB** | 14.9 MB |
-| linux/amd64 | 60.2 MB | 14.2 MB |
+| linux/amd64 | 61.8 MB | 13.8 MB |
+| linux/arm64 | same range (68.4 MB measured on Alpine 3.20; re-measure pending) | ~14 MB |
 
 The *image size* column is Docker's uncompressed `SIZE`: it sums every layer
 without deduplicating a file that was replaced in a later layer, so it is what
 you should plan for on the host. The directory tree the running container sees
-is smaller: `du -sk /` reports 49.6 MiB (52.0 MB) on arm64 and 42.4 MiB
-(44.4 MB) on amd64, because the overlay merge shows each path once. The
-*transfer* column is the saved image archive, which is what a registry pull
-moves. So a deployment pulls about 15 MB and needs roughly 70 MB of layer
-storage, plus the SQLite database and backups in `/data`.
+is smaller (the overlay merge shows each path once). The *transfer* column is
+the saved image archive, which is what a registry pull moves. So a deployment
+pulls about 14 MB and needs roughly 60-70 MB of layer storage, plus the
+SQLite database and backups in `/data`.
 
-The original target was ~70 MB; the primary arm64 image is 68.4 MB, just under
-it. On disk the main contributors are Alpine itself, Python 3.12
+On disk the main contributors are Alpine itself, Python 3.12
 (~15 MB of standard library plus a 5.8 MB `libpython`), FreeRADIUS modules and
 configuration (~4 MB), timezone data (1.5 MB), and OpenSSL/SQLite. The Python
 standard library was pruned of `test`, `ensurepip`, `idlelib`, `lib2to3`,
@@ -277,8 +276,8 @@ one.
 
 ## Tests
 
-Unit tests use only the standard library and a temporary database (132 tests at
-the time of writing, about 4 seconds):
+Unit tests use only the standard library and a temporary database (150 tests at
+the time of writing, about 5 seconds):
 
 ```bash
 python -m unittest discover -s tests -t .

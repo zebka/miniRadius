@@ -224,6 +224,48 @@ class RateLimiter:
                 return 0
             return max(1, int(math.ceil(hits[0] + window - now)))
 
+    def release(self, bucket: str, key: str) -> None:
+        """Refund one reservation (the most recent hit) for a bucket."""
+        with self._lock:
+            hits = self._hits.get((bucket, key))
+            if hits:
+                hits.pop()
+
+    def try_reserve(self, bucket_limits, window: int) -> int:
+        """Atomically record one attempt in every bucket, unless one is full.
+
+        ``bucket_limits`` is a list of ``(bucket, key, limit)``; a limit <= 0
+        means unlimited (not recorded). Returns 0 when the attempt was
+        recorded, else the seconds until the fullest bucket frees up (and
+        nothing is recorded). Doing check+record in one lock acquisition
+        closes the parallel-burst bypass of separate check-then-hit calls:
+        concurrent attempts each consume a slot immediately, and callers
+        refund successful logins explicitly.
+        """
+        now = time.monotonic()
+        cutoff = now - window
+        wait = 0
+        with self._lock:
+            staged = []
+            for bucket, key, limit in bucket_limits:
+                k = (bucket, key)
+                hits = [t for t in self._hits.get(k, ()) if t > cutoff]
+                self._hits[k] = hits
+                if limit and limit > 0 and len(hits) >= limit:
+                    wait = max(wait, int(math.ceil(hits[0] + window - now)))
+                staged.append((hits, limit))
+            if wait:
+                return max(1, wait)
+            for hits, limit in staged:
+                if limit and limit > 0:
+                    hits.append(now)
+            if len(self._hits) > 4096:
+                stale = now - max(window, 600)
+                for k in [k for k, v in self._hits.items()
+                          if not v or v[-1] <= stale]:
+                    self._hits.pop(k, None)
+            return 0
+
 
 # --------------------------------------------------------------------------
 # Proxy awareness
@@ -254,19 +296,29 @@ def client_ip(peer: str, forwarded_for: str | None, trusted_proxies: tuple) -> t
     """Resolve the client address.
 
     X-Forwarded-For is honoured only when the direct peer is a trusted proxy.
-    Returns (ip, behind_trusted_proxy).
+    The chain is walked right-to-left: starting at the direct peer, skip
+    trusted hops from the right and take the first untrusted address. Taking
+    the *first* entry instead (the old behaviour) lets a client smuggle a
+    spoofed address through any proxy that appends to XFF rather than
+    overwriting it. Returns (ip, behind_trusted_proxy).
     """
     peer_ip = parse_ip(peer)
     if peer_ip is None:
         return peer or "0.0.0.0", False
     if not in_cidrs(peer_ip, trusted_proxies):
         return str(peer_ip), False
+    chain: list = []
     if forwarded_for:
         for candidate in forwarded_for.split(","):
             candidate_ip = parse_ip(candidate)
             if candidate_ip is not None:
-                return str(candidate_ip), True
-    return str(peer_ip), True
+                chain.append(candidate_ip)
+    hops = chain + [peer_ip]
+    for hop in reversed(hops):
+        if not in_cidrs(hop, trusted_proxies):
+            return str(hop), True
+    # Every hop is trusted: the leftmost entry is the original client.
+    return (str(chain[0]) if chain else str(peer_ip)), True
 
 
 def effective_scheme(peer: str, forwarded_proto: str | None, trusted_proxies: tuple, fallback: str = "http") -> str:

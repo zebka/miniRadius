@@ -130,27 +130,37 @@ def expire_due(conn, username: str | None = None, now: int | None = None,
 
 
 def settle_payment(conn, username: str, purchased_bytes: int,
-                   cfg=None, now: int | None = None) -> int:
+                   cfg=None, now: int | None = None, reactivate: bool = True) -> int:
     """Clear an active pass and credit without eating into the new package.
 
     Emergency consumption that pushed `used_bytes` past the old quota is covered
     by the purchase, so the student reconnects with the full purchased volume.
     Must be called inside the payment transaction (no nested BEGIN).
+
+    ``reactivate`` is the explicit policy switch for the account flag: only
+    the payment path passes True (a disabled account may reach /buy through
+    the portal gate precisely so that paying re-enables it); gift/admin-bonus
+    credits leave ``enabled`` untouched.
     """
     now = int(time.time()) if now is None else int(now)
     sub = db.get_subscriber(conn, username)
     if sub is None:
         return 0
     overshoot = max(0, int(sub["used_bytes"]) - int(sub["quota_bytes"]))
-    extra = int(sub["emergency_limit_used_bytes"]) if active(sub, now) else 0
+    # Cover overshoot whenever a pass was granted (its ceiling is still on
+    # the row), even if it expired seconds ago and the worker has not swept
+    # it yet — not only while it is still technically active.
+    pass_ceiling = int(sub["emergency_limit_used_bytes"] or 0)
+    extra = pass_ceiling if pass_ceiling > 0 else 0
     credited = max(0, int(purchased_bytes)) + (overshoot if extra else 0)
     conn.execute(
         """UPDATE subscribers
               SET extra_quota_bytes = extra_quota_bytes + ?,
                   emergency_until = 0, emergency_limit_used_bytes = 0,
-                  enabled = 1, updated_at = datetime('now')
+                  enabled = CASE WHEN ? THEN 1 ELSE enabled END,
+                  updated_at = datetime('now')
             WHERE username = ?""",
-        (credited, username))
+        (credited, 1 if reactivate else 0, username))
     if extra:
         conn.execute(
             """UPDATE emergency_passes SET ended_at = datetime('now'),

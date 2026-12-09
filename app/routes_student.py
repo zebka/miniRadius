@@ -146,7 +146,7 @@ def dashboard(req, app):
     )
     return web.html(pages.layout("خانه", content,
                                  nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "home"),
-                                 flash=pages.flash_from(req)))
+                                 flash=pages.flash_from(req, app.cfg)))
 
 
 def healthz(req, app):
@@ -223,8 +223,17 @@ def login_submit(req, app):
     conn = app.conn
     username = normalize_text(req.get("username")).lower()
     password = normalize_text(req.get("password"))
-    buckets = [("login-ip", req.client_ip), ("login-user", f"{req.client_ip}:{username}")]
-    wait = session.login_wait(app.limiter, buckets, app.cfg.login_limit, app.cfg.login_window)
+    # Atomic reservation across buckets: per-IP, per-(IP,user), and a global
+    # per-account cap (4x) so rotating IPs cannot guess one account forever.
+    # On success only this attempt's own IP reservation is refunded (other
+    # failures from a shared NAT egress keep counting); the per-user and
+    # per-account buckets reset.
+    uname_key = username[:64]
+    buckets = [("login-ip", req.client_ip), ("login-user", f"{req.client_ip}:{uname_key}"),
+               ("login-account", uname_key)]
+    bucket_limits = [(b, k, app.cfg.login_limit) for b, k in buckets[:2]]
+    bucket_limits.append((buckets[2][0], buckets[2][1], app.cfg.login_limit * 4))
+    wait = session.login_reserve(app.limiter, bucket_limits, app.cfg.login_window)
     if wait:
         log.warning("student login locked user=%s ip=%s wait=%ss", username, req.client_ip, wait)
         return _login_page(
@@ -235,13 +244,14 @@ def login_submit(req, app):
     sub = db.get_subscriber(conn, username)
     stored = db.password_hash(conn, username) if username else None
     if sub is not None and stored is not None and hmac.compare_digest(stored, password):
-        session.login_ok(app.limiter, buckets)
+        session.login_release(app.limiter, buckets[:1])
+        session.login_ok(app.limiter, buckets[1:])
         resp = web.redirect(safe_next(req.get("next") or req.query("next"), "/"), 303)
         session.issue(app.cfg, req, resp, "student", username, stored, app.cfg.session_ttl)
         log.info("student login ok user=%s ip=%s", username, req.client_ip)
         return resp
-    session.login_failed(app.limiter, buckets)
-    left = session.login_left(app.limiter, buckets, app.cfg.login_limit, app.cfg.login_window)
+    # The reservation itself is the recorded failure; nothing more to add.
+    left = session.login_left_limits(app.limiter, bucket_limits, app.cfg.login_window)
     hint = f" {fmt.fa_digits(left)} تلاش دیگر باقی مانده است." if left <= 2 else ""
     log.info("student login failed user=%s ip=%s left=%s", username, req.client_ip, left)
     return _login_page(req, "نام کاربری یا رمز عبور درست نیست." + hint, username)
@@ -277,7 +287,7 @@ def history(req, app):
                      gifts=table(["تاریخ", "کد", "حجم"], gifts, "کد هدیه‌ای ثبت نشده است."))
     return web.html(pages.layout("تاریخچه", content,
                                  nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "history"),
-                                 flash=pages.flash_from(req)))
+                                 flash=pages.flash_from(req, app.cfg)))
 
 
 # -------------------------------------------------------------------------- buy
@@ -300,12 +310,15 @@ def buy_form(req, app, error: str = ""):
     payload, sub = session.require_student(app.cfg, req, conn)
     packages = payments.list_packages(conn)
     note = ""
-    if int(sub["remaining_bytes"]) <= 0:
+    if not sub["enabled"]:
+        note = ('<div class="notice notice-warn">حساب شما غیرفعال است؛ '
+                'پس از خرید، حساب دوباره فعال می‌شود.</div>')
+    elif int(sub["remaining_bytes"]) <= 0:
         note = ('<div class="notice notice-warn">حجم شما تمام شده است. '
                 'پس از پرداخت، حجم اضافه بلافاصله فعال می‌شود.</div>')
     content = render("student/buy.html", csrf=session.csrf_for(app.cfg, payload),
                      packages=_package_options(packages), balance_note=note)
-    flash = pages.flash_from(req)
+    flash = pages.flash_from(req, app.cfg)
     if error:
         flash += f'<div class="flash flash-err">{esc(error)}</div>'
     return web.html(pages.layout("خرید حجم", content,
@@ -329,7 +342,7 @@ def buy_submit(req, app):
     if not checkout.ok:
         return buy_form(req, app, checkout.message)
     if checkout.free:
-        return pages.redirect_with("/", "حجم به حساب شما اضافه شد.")
+        return pages.redirect_with("/", "حجم به حساب شما اضافه شد.", cfg=app.cfg)
 
     description = f"خرید {fmt.gb(checkout.bytes)}GB حجم اضافه - {sub['username']}"
     pr = app.gateway.request(checkout.amount_irr, description, app.cfg.gateway_callback())
@@ -349,22 +362,22 @@ def payment_callback(req, app):
     authority = normalize_text(req.query("Authority") or req.query("authority"))
     status = (req.query("Status") or req.query("status") or "OK").upper()
     if not authority:
-        return pages.redirect_with("/buy", "بازگشت از درگاه نامعتبر بود.", ok=False)
+        return pages.redirect_with("/buy", "بازگشت از درگاه نامعتبر بود.", ok=False, cfg=app.cfg)
     outcome = payments.verify_and_credit(conn, app.gateway, authority, status)
     log.info("payment callback authority=%s kind=%s", authority, outcome.kind)
     if outcome.kind == "paid":
-        return pages.redirect_with("/history", "پرداخت تأیید شد و حجم اضافه فعال شد.", ok=True)
+        return pages.redirect_with("/history", "پرداخت تأیید شد و حجم اضافه فعال شد.", ok=True, cfg=app.cfg)
     if outcome.kind == "already":
-        return pages.redirect_with("/history", "این پرداخت قبلاً تأیید شده است.", ok=True)
+        return pages.redirect_with("/history", "این پرداخت قبلاً تأیید شده است.", ok=True, cfg=app.cfg)
     if outcome.kind == "pending":
-        return pages.redirect_with("/buy", outcome.message or "پرداخت هنوز تأیید نشده است.", ok=False)
+        return pages.redirect_with("/buy", outcome.message or "پرداخت هنوز تأیید نشده است.", ok=False, cfg=app.cfg)
     if outcome.kind == "duplicate":
-        return pages.redirect_with("/history", outcome.message, ok=False)
+        return pages.redirect_with("/history", outcome.message, ok=False, cfg=app.cfg)
     if outcome.kind == "canceled":
-        return pages.redirect_with("/buy", "پرداخت لغو شد.", ok=False)
+        return pages.redirect_with("/buy", "پرداخت لغو شد.", ok=False, cfg=app.cfg)
     if outcome.kind == "not_found":
-        return pages.redirect_with("/buy", "تراکنش یافت نشد.", ok=False)
-    return pages.redirect_with("/buy", outcome.message or "پرداخت ناموفق بود.", ok=False)
+        return pages.redirect_with("/buy", "تراکنش یافت نشد.", ok=False, cfg=app.cfg)
+    return pages.redirect_with("/buy", outcome.message or "پرداخت ناموفق بود.", ok=False, cfg=app.cfg)
 
 
 # ----------------------------------------------------------------------- redeem
@@ -380,7 +393,7 @@ def redeem_form(req, app, error: str = ""):
              fmt.human_bytes(r["gift_bytes"])] for r in rows]
     content = render("student/redeem.html", csrf=session.csrf_for(app.cfg, payload),
                      redeemed=table(["تاریخ", "کد", "حجم"], data, "هنوز کدی ثبت نکرده‌اید."))
-    flash = pages.flash_from(req)
+    flash = pages.flash_from(req, app.cfg)
     if error:
         flash += f'<div class="flash flash-err">{esc(error)}</div>'
     return web.html(pages.layout("کد هدیه", content,
@@ -396,7 +409,7 @@ def redeem_submit(req, app):
     result = vouchers.redeem_gift(conn, sub["username"], req.get("code"))
     if not result.ok:
         return redeem_form(req, app, result.message)
-    return pages.redirect_with("/redeem", f"{result.message} ({fmt.human_bytes(result.bytes_added)})")
+    return pages.redirect_with("/redeem", f"{result.message} ({fmt.human_bytes(result.bytes_added)})", cfg=app.cfg)
 
 
 # --------------------------------------------------------------------- password
@@ -410,7 +423,7 @@ def password_form(req, app):
                      notice=notice)
     return web.html(pages.layout("تغییر رمز", content,
                                  nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "password"),
-                                 flash=pages.flash_from(req)))
+                                 flash=pages.flash_from(req, app.cfg)))
 
 
 def password_submit(req, app):
@@ -441,7 +454,7 @@ def password_submit(req, app):
         conn.execute("UPDATE subscribers SET must_change_password = 0, updated_at = datetime('now') WHERE username = ?",
                      (sub["username"],))
     log.info("password changed user=%s ip=%s", sub["username"], req.client_ip)
-    resp = pages.redirect_with("/login", "رمز تغییر کرد. لطفاً با رمز جدید وارد شوید.")
+    resp = pages.redirect_with("/login", "رمز تغییر کرد. لطفاً با رمز جدید وارد شوید.", cfg=app.cfg)
     session.clear(req, resp, "student")
     return resp
 
@@ -455,8 +468,8 @@ def kick(req, app):
     owned = {s["acctsessionid"] for s in db.open_sessions(conn, sub["username"])}
     if sid and sid in owned:
         db.enqueue_kick(conn, sub["username"], reason="user", acctsessionid=sid)
-        return pages.redirect_with("/", "درخواست قطع اتصال ثبت شد.")
-    return pages.redirect_with("/", "نشست فعال پیدا نشد.", ok=False)
+        return pages.redirect_with("/", "درخواست قطع اتصال ثبت شد.", cfg=app.cfg)
+    return pages.redirect_with("/", "نشست فعال پیدا نشد.", ok=False, cfg=app.cfg)
 
 
 # ------------------------------------------------------------------- emergency
@@ -465,7 +478,7 @@ def emergency_grant(req, app):
     payload, sub = session.require_student(app.cfg, req, conn)
     session.check_csrf(app.cfg, req, payload)
     ok, message = emergency.grant(conn, sub["username"], app.cfg)
-    return pages.redirect_with("/", message, ok=ok)
+    return pages.redirect_with("/", message, ok=ok, cfg=app.cfg)
 
 
 # ---------------------------------------------------------------------- tickets
@@ -488,7 +501,7 @@ def ticket_list(req, app):
                                    "هنوز پیامی ارسال نکرده‌اید."))
     return web.html(pages.layout("پیام‌ها", content,
                                  nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "tickets"),
-                                 flash=pages.flash_from(req)))
+                                 flash=pages.flash_from(req, app.cfg)))
 
 
 def ticket_new_form(req, app):
@@ -515,7 +528,7 @@ def ticket_new_submit(req, app):
             categories=options([(k, v) for k, v in tickets.CATEGORIES.items()])),
             nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "tickets"),
             flash=f'<div class="flash flash-err">{esc(result.message)}</div>'), 400)
-    return pages.redirect_with(f"/tickets/{result.ticket_id}", "پیام شما ثبت شد.")
+    return pages.redirect_with(f"/tickets/{result.ticket_id}", "پیام شما ثبت شد.", cfg=app.cfg)
 
 
 def _thread(messages) -> Safe:
@@ -550,7 +563,7 @@ def ticket_view(req, app, ticket_id: str):
                      reply_form=reply)
     return web.html(pages.layout(f"پیام #{ticket['id']}", content,
                                  nav=pages.student_nav(sub, session.csrf_for(app.cfg, payload), "tickets"),
-                                 flash=pages.flash_from(req)))
+                                 flash=pages.flash_from(req, app.cfg)))
 
 
 def ticket_reply(req, app, ticket_id: str):
@@ -559,11 +572,11 @@ def ticket_reply(req, app, ticket_id: str):
     session.check_csrf(app.cfg, req, payload)
     ticket, _ = tickets.get(conn, int(ticket_id))
     if ticket is None or ticket["username"] != sub["username"] or ticket["status"] == "closed":
-        return pages.redirect_with("/tickets", "امکان ارسال پیام به این تیکت نیست.", ok=False)
+        return pages.redirect_with("/tickets", "امکان ارسال پیام به این تیکت نیست.", ok=False, cfg=app.cfg)
     session.throttle(app.cfg, app.limiter, "ticket-msg", sub["username"], 10, 3600)
     try:
         tickets.add_message(conn, int(ticket_id), "student", req.get("body"),
                             status="open" if ticket["status"] == "closed" else None)
     except ValueError as exc:
-        return pages.redirect_with(f"/tickets/{ticket_id}", str(exc), ok=False)
-    return pages.redirect_with(f"/tickets/{ticket_id}", "پیام شما ثبت شد.")
+        return pages.redirect_with(f"/tickets/{ticket_id}", str(exc), ok=False, cfg=app.cfg)
+    return pages.redirect_with(f"/tickets/{ticket_id}", "پیام شما ثبت شد.", cfg=app.cfg)

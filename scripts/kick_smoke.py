@@ -11,8 +11,9 @@ Run it inside the container (it needs the database file and radclient):
     docker exec mr-test python3 /tmp/kick_smoke.py --db /data/radius.db
 
 Pair it with ``scripts/coa_stub.py`` running on 127.0.0.1:3799 to also accept
-the disconnect; without the stub the attempt fails and the kick gives up after
-five attempts, which still proves the queue and worker ran.
+the disconnect; without the stub the attempts fail and the kick is marked
+failed after three tries (60 s apart), which still proves the queue and
+worker ran.
 """
 
 from __future__ import annotations

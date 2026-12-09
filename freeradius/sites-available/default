@@ -4,7 +4,8 @@
 #   authorize  -> load Cleartext-Password and Mikrotik-* reply items from SQL,
 #                 then let chap/pap pick the Auth-Type from the request.
 #   accounting -> one row per session in radacct; the portal's triggers keep
-#                 subscribers.used_bytes in sync and queue disconnects.
+#                 subscribers.used_bytes in sync (they never touch the
+#                 network; the portal worker scans and sends CoA).
 # No EAP, no LDAP, no detail files.
 
 server default {

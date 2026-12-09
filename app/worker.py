@@ -191,9 +191,18 @@ def prune(conn, prune_days: int = 30, archive_days: int = 120) -> dict:
               AND acctstoptime < datetime('now', ?)""",
         (f"-{int(archive_days)} days",)).rowcount
     conn.execute("DELETE FROM kicks WHERE done = 1 AND created_at < datetime('now', '-30 days')")
-    if authrows or moves or removed:
-        log.info("prune: postauth=%s archived=%s removed=%s", authrows, moves, removed)
-    return {"postauth": authrows, "archived": moves, "removed": removed, "zombies": zombies}
+    # The archive itself is bounded-freely kept otherwise: cap it at twice
+    # the live-retention age so years of sessions cannot grow the volume
+    # (and every VACUUM INTO backup) without limit.
+    archived_deleted = conn.execute(
+        "DELETE FROM radacct_archive WHERE acctstoptime IS NOT NULL"
+        " AND acctstoptime < datetime('now', ?)",
+        (f"-{int(archive_days) * 2} days",)).rowcount
+    if authrows or moves or removed or archived_deleted:
+        log.info("prune: postauth=%s archived=%s removed=%s archive_expired=%s",
+                 authrows, moves, removed, archived_deleted)
+    return {"postauth": authrows, "archived": moves, "removed": removed,
+            "zombies": zombies, "archive_expired": archived_deleted}
 
 
 # -------------------------------------------------------------------- backup
@@ -206,12 +215,21 @@ def backup_now(cfg, conn, kind: str = "scheduled", created_by: str = "system") -
     while target.exists():
         target = cfg.backup_dir / f"radius-{stamp}-{suffix}.db"
         suffix += 1
-    conn.execute("VACUUM INTO ?", (str(target),))
-    digest_hash = hashlib.sha256()
-    with open(target, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            digest_hash.update(chunk)
-    digest = digest_hash.hexdigest()
+    try:
+        conn.execute("VACUUM INTO ?", (str(target),))
+        digest_hash = hashlib.sha256()
+        with open(target, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                digest_hash.update(chunk)
+        digest = digest_hash.hexdigest()
+    except BaseException:
+        # Never leave a partial backup behind: retention counts files, and
+        # a truncated .db evicting a good backup is worse than no backup.
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     with db.transaction(conn):
         conn.execute(
             """INSERT INTO backups (name, path, size_bytes, sha256, kind, created_by)
@@ -221,11 +239,21 @@ def backup_now(cfg, conn, kind: str = "scheduled", created_by: str = "system") -
         db.set_setting(conn, "last_backup", db.utc_now())
     backups = sorted(cfg.backup_dir.glob("radius-*.db"),
                      key=lambda p: p.stat().st_mtime)
+    evicted = [old.name for old in backups[:-KEEP_BACKUPS]]
     for old in backups[:-KEEP_BACKUPS]:
         try:
             old.unlink()
         except OSError:
-            pass
+            evicted.remove(old.name)
+    if evicted:
+        # Keep the backups table in sync with the files on disk (rows that
+        # still back a restore record are kept).
+        with db.transaction(conn):
+            for name in evicted:
+                conn.execute(
+                    "DELETE FROM backups WHERE name = ? AND id NOT IN"
+                    " (SELECT pre_restore_backup_id FROM restores"
+                    " WHERE pre_restore_backup_id IS NOT NULL)", (name,))
     log.info("backup written: %s", target)
     return target
 
@@ -270,6 +298,8 @@ def validate_backup(data: bytes, cfg=None) -> str:
                 "SELECT MAX(version) FROM schema_meta").fetchone()[0]
             if version is None:
                 return "نسخهٔ اسکیمای پشتیبان مشخص نیست."
+            if int(version) > db.SCHEMA_VERSION:
+                return "نسخهٔ این پشتیبان از برنامه جدیدتر است؛ اول برنامه را به‌روزرسانی کنید."
         finally:
             check.close()
         return ""

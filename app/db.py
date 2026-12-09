@@ -373,11 +373,20 @@ FROM (
     UNION ALL
     SELECT s.username, 'Auth-Type', ':=', 'Reject'
       FROM subscribers s
-     WHERE (s.enabled = 0
+     WHERE ((s.enabled = 0
             OR s.used_bytes >= s.base_quota_bytes + s.extra_quota_bytes)
        AND NOT (s.enabled = 1
                 AND s.emergency_until > CAST(unixepoch() AS INTEGER)
-                AND s.used_bytes < s.emergency_limit_used_bytes)
+                AND s.used_bytes < s.emergency_limit_used_bytes))
+        OR NOT EXISTS (SELECT 1 FROM user_groups g WHERE g.id = s.group_id)
+    UNION ALL
+    -- Orphan credentials (a radcheck row with no subscriber at all) must
+    -- fail closed: password match alone must never authenticate without
+    -- the quota/rate limits that only the reply view can supply.
+    SELECT r.username, 'Auth-Type', ':=', 'Reject'
+      FROM radcheck r
+     WHERE r.attribute = 'Cleartext-Password'
+       AND NOT EXISTS (SELECT 1 FROM subscribers s WHERE s.username = r.username)
 );
 
 CREATE VIEW IF NOT EXISTS v_radius_reply AS
@@ -782,13 +791,12 @@ def create_user(conn: sqlite3.Connection, username: str, password: str,
 
 def delete_user(conn: sqlite3.Connection, username: str) -> None:
     with transaction(conn):
+        # enqueue_kick dedupes to one live kick per user; the previous bare
+        # INSERT..SELECT created one row per open session and violated the
+        # partial unique index whenever a user was online on 2+ devices.
+        enqueue_kick(conn, username, reason="deleted")
         for table in ("subscribers", "radcheck", "radreply", "radusergroup"):
             conn.execute(f"DELETE FROM {table} WHERE username = ?", (username,))
-        conn.execute(
-            "INSERT INTO kicks (username, acctsessionid, reason) SELECT ?, acctsessionid, 'deleted' "
-            "FROM radacct WHERE username = ? AND acctstoptime IS NULL",
-            (username, username),
-        )
 
 
 def reset_usage(conn: sqlite3.Connection, username: str, cycle_start: str | None = None) -> None:
@@ -805,13 +813,17 @@ def reset_usage(conn: sqlite3.Connection, username: str, cycle_start: str | None
     # write lock, and a nested BEGIN would fail.
     if keep_extra:
         conn.execute(
-            "UPDATE subscribers SET used_bytes = 0, cycle_start = COALESCE(?, datetime('now')), updated_at = datetime('now') WHERE username = ?",
+            "UPDATE subscribers SET used_bytes = 0, cycle_start = COALESCE(?, datetime('now')),"
+            " emergency_until = 0, emergency_limit_used_bytes = 0,"
+            " updated_at = datetime('now') WHERE username = ?",
             (cycle_start, username),
         )
     else:
         conn.execute(
             """UPDATE subscribers SET used_bytes = 0, extra_quota_bytes = 0,
-                      cycle_start = COALESCE(?, datetime('now')), updated_at = datetime('now')
+                      cycle_start = COALESCE(?, datetime('now')),
+                      emergency_until = 0, emergency_limit_used_bytes = 0,
+                      updated_at = datetime('now')
                 WHERE username = ?""",
             (cycle_start, username),
         )

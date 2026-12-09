@@ -56,6 +56,18 @@ for chunk in os.environ["NAS_CLIENT_CIDR"].split(","):
         sys.exit(f"miniRadius: invalid NAS_CLIENT_CIDR entry: {chunk}")
 PY
 
+# A wide-open NAS rule accepts RADIUS packets from anywhere the UDP ports
+# are reachable. Refuse it unless the operator explicitly opted in for a
+# physically private network (lab setups): set the router's /32 instead.
+case "$NAS_CLIENT_CIDR" in
+	*0.0.0.0/0*|*::/0*)
+		if [ "${ALLOW_ANY_NAS:-}" != "1" ]; then
+			echo "miniRadius: NAS_CLIENT_CIDR is wide open (0.0.0.0/0); set the MikroTik /32, or ALLOW_ANY_NAS=1 on a private network only" >&2
+			exit 1
+		fi
+		;;
+esac
+
 mkdir -p "$DATA_DIR" "$BACKUP_DIR"
 chown -R radius:radius "$DATA_DIR"
 chmod 750 "$DATA_DIR"
@@ -98,6 +110,15 @@ if [ "${SEED_DEMO:-0}" = "1" ]; then
 fi
 
 # --- run both daemons -----------------------------------------------------
+# Validate the rendered FreeRADIUS config (secret, NAS CIDR, MA toggle) with
+# the runtime values before starting anything: a bad render must fail here
+# with the radiusd error visible, not as an opaque crash-loop.
+if ! su-exec radius:radius radiusd -XC -d /etc/raddb > /tmp/radiusd-check.log 2>&1; then
+	echo "miniRadius: rendered radiusd config is invalid:" >&2
+	cat /tmp/radiusd-check.log >&2
+	exit 1
+fi
+
 su-exec radius:radius radiusd -f -l stdout &
 RADIUS_PID=$!
 

@@ -127,11 +127,10 @@ def throttle(cfg, limiter, bucket: str, key: str,
              limit: int | None = None, window: int | None = None) -> None:
     limit = limit or cfg.login_limit
     window = window or cfg.login_window
-    wait = limiter.retry_after(bucket, key, limit, window)
+    wait = limiter.try_reserve([(bucket, key, limit)], window)
     if wait:
         raise HTTPError(429, f"درخواست‌های بیش از حد مجاز. {wait} ثانیه دیگر دوباره امتحان کنید.",
                         retry_after=wait)
-    limiter.hit(bucket, key)
 
 
 # ----------------------------------------------------------- login throttling
@@ -152,6 +151,30 @@ def login_failed(limiter, buckets) -> None:
         limiter.hit(bucket, key)
 
 
+def login_reserve(limiter, bucket_limits, window: int) -> int:
+    """Atomically reserve one login attempt across all buckets (see
+    ``RateLimiter.try_reserve``). Returns seconds to wait, 0 if reserved.
+    A reservation counts immediately — parallel guesses cannot slip past
+    the check — and the caller refunds it via ``login_ok`` on success."""
+    return limiter.try_reserve(bucket_limits, window)
+
+
+def login_left_limits(limiter, bucket_limits, window: int) -> int:
+    """Attempts remaining before the tightest bucket locks."""
+    remaining = []
+    for bucket, key, limit in bucket_limits:
+        if limit and limit > 0:
+            remaining.append(max(0, limit - limiter.count(bucket, key, window)))
+    return min(remaining) if remaining else 0
+
+
+def login_release(limiter, buckets) -> None:
+    """Refund one reservation per bucket (a successful attempt's own slot),
+    without clearing other attempts' failure history on shared buckets."""
+    for bucket, key in buckets:
+        limiter.release(bucket, key)
+
+
 def login_ok(limiter, buckets) -> None:
     for bucket, key in buckets:
         limiter.reset(bucket, key)
@@ -160,4 +183,5 @@ def login_ok(limiter, buckets) -> None:
 __all__ = ["LoginRequired", "issue", "read", "clear", "current_student",
            "require_student", "current_admin", "require_admin", "csrf_for",
            "check_csrf", "throttle", "fingerprint", "login_wait", "login_left",
-           "login_failed", "login_ok"]
+           "login_failed", "login_ok", "login_reserve", "login_left_limits",
+           "login_release"]

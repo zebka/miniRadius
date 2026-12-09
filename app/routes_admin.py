@@ -81,7 +81,7 @@ def _page(req, app, title: str, content: str, active: str, payload, admin,
           status: int = 200, extra_flash: str = "") -> web.Response:
     nav = pages.admin_nav(admin, session.csrf_for(app.cfg, payload), active)
     return web.html(pages.layout(title, content, nav,
-                                 pages.flash_from(req) + extra_flash), status)
+                                 pages.flash_from(req, app.cfg) + extra_flash), status)
 
 
 def _login_page(req, error: str = "", username: str = "",
@@ -141,7 +141,8 @@ def login_submit(req, app):
     username = normalize_text(req.get("username"))[:64]
     password = normalize_text(req.get("password"))
     buckets = [("admin-ip", req.client_ip), ("admin-user", username)]
-    wait = session.login_wait(app.limiter, buckets, ADMIN_LOGIN_LIMIT, ADMIN_LOGIN_WINDOW)
+    bucket_limits = [(b, k, ADMIN_LOGIN_LIMIT) for b, k in buckets]
+    wait = session.login_reserve(app.limiter, bucket_limits, ADMIN_LOGIN_WINDOW)
     if wait:
         log.warning("admin login locked user=%s ip=%s wait=%ss", username, req.client_ip, wait)
         return _login_page(
@@ -151,7 +152,8 @@ def login_submit(req, app):
             username, status=429, retry_after=wait)
     admin = db.q1(conn, "SELECT * FROM admins WHERE username = ?", (username,))
     if admin is not None and verify_password(password, admin["password_hash"]):
-        session.login_ok(app.limiter, buckets)
+        session.login_release(app.limiter, buckets[:1])
+        session.login_ok(app.limiter, buckets[1:])
         resp = web.redirect(safe_next(req.get("next") or req.query("next"), "/admin"), 303)
         session.issue(app.cfg, req, resp, "admin", username,
                       admin["password_hash"], app.cfg.admin_session_ttl)
@@ -160,8 +162,8 @@ def login_submit(req, app):
             db.add_audit(conn, username, "login", "", None, req.client_ip)
         log.info("admin login ok user=%s ip=%s", username, req.client_ip)
         return resp
-    session.login_failed(app.limiter, buckets)
-    left = session.login_left(app.limiter, buckets, ADMIN_LOGIN_LIMIT, ADMIN_LOGIN_WINDOW)
+    # The reservation itself is the recorded failure; nothing more to add.
+    left = session.login_left_limits(app.limiter, bucket_limits, ADMIN_LOGIN_WINDOW)
     hint = f" {fmt.fa_digits(left)} تلاش دیگر باقی مانده است." if left <= 2 else ""
     log.warning("admin login failed user=%s ip=%s left=%s", username, req.client_ip, left)
     return _login_page(req, "نام کاربری یا رمز مدیر درست نیست." + hint, username)
@@ -319,7 +321,7 @@ def user_new_submit(req, app):
                    must_change=req.get("must_change") == "1")
     with db.transaction(conn):
         db.add_audit(conn, admin["username"], "user.create", username, {"group": group}, req.client_ip)
-    return pages.redirect_with(f"/admin/users/{quote(username)}", "کاربر ایجاد شد.")
+    return pages.redirect_with(f"/admin/users/{quote(username)}", "کاربر ایجاد شد.", cfg=app.cfg)
 
 
 def user_edit_form(req, app, username: str):
@@ -356,19 +358,19 @@ def user_edit_submit(req, app, username: str):
     session.check_csrf(app.cfg, req, payload)
     sub = db.get_subscriber(conn, username)
     if sub is None:
-        return pages.redirect_with("/admin/users", "کاربر پیدا نشد.", ok=False)
+        return pages.redirect_with("/admin/users", "کاربر پیدا نشد.", ok=False, cfg=app.cfg)
 
     if req.get("action") == "password":
         password = normalize_text(req.get("password"))
         problem = password_problem(password, username)
         if problem:
-            return pages.redirect_with(f"/admin/users/{quote(username)}", problem, ok=False)
+            return pages.redirect_with(f"/admin/users/{quote(username)}", problem, ok=False, cfg=app.cfg)
         with db.transaction(conn):
             db.set_password(conn, username, password)
             conn.execute("UPDATE subscribers SET must_change_password = 0, updated_at = datetime('now') WHERE username = ?",
                          (username,))
             db.add_audit(conn, admin["username"], "user.password", username, None, req.client_ip)
-        return pages.redirect_with(f"/admin/users/{quote(username)}", "رمز کاربر تغییر کرد.")
+        return pages.redirect_with(f"/admin/users/{quote(username)}", "رمز کاربر تغییر کرد.", cfg=app.cfg)
 
     group = normalize_text(req.get("group")) or sub["group_name"]
     base = users.gb_to_bytes(req.get("base_gb", ""))
@@ -385,7 +387,7 @@ def user_edit_submit(req, app, username: str):
         db.add_audit(conn, admin["username"], "user.update", username,
                      {"group": group, "base_gb": base / 1024**3, "extra_gb": extra / 1024**3,
                       "enabled": enabled, "reset": reset}, req.client_ip)
-    return pages.redirect_with(f"/admin/users/{quote(username)}", "تغییرات ذخیره شد.")
+    return pages.redirect_with(f"/admin/users/{quote(username)}", "تغییرات ذخیره شد.", cfg=app.cfg)
 
 
 def user_kick(req, app, username: str):
@@ -396,8 +398,8 @@ def user_kick(req, app, username: str):
     with db.transaction(conn):
         db.add_audit(conn, admin["username"], "user.kick", username, {"queued": created}, req.client_ip)
     if not created:
-        return pages.redirect_with(f"/admin/users/{quote(username)}", "نشست فعالی برای قطع اتصال نبود.", ok=False)
-    return pages.redirect_with(f"/admin/users/{quote(username)}", "درخواست قطع اتصال در صف قرار گرفت.")
+        return pages.redirect_with(f"/admin/users/{quote(username)}", "نشست فعالی برای قطع اتصال نبود.", ok=False, cfg=app.cfg)
+    return pages.redirect_with(f"/admin/users/{quote(username)}", "درخواست قطع اتصال در صف قرار گرفت.", cfg=app.cfg)
 
 
 def user_delete(req, app, username: str):
@@ -407,7 +409,7 @@ def user_delete(req, app, username: str):
     db.delete_user(conn, username)
     with db.transaction(conn):
         db.add_audit(conn, admin["username"], "user.delete", username, None, req.client_ip)
-    return pages.redirect_with("/admin/users", "کاربر حذف شد.")
+    return pages.redirect_with("/admin/users", "کاربر حذف شد.", cfg=app.cfg)
 
 
 # -------------------------------------------------------------------- exports
@@ -442,7 +444,7 @@ def user_import(req, app):
     session.check_csrf(app.cfg, req, payload)
     upload = req.file("file")
     if upload is None or not upload.data:
-        return pages.redirect_with("/admin/users", "فایلی انتخاب نشد.", ok=False)
+        return pages.redirect_with("/admin/users", "فایلی انتخاب نشد.", ok=False, cfg=app.cfg)
     name = (upload.filename or "").lower()
     try:
         if name.endswith(".xlsx") or upload.data[:2] == b"PK":
@@ -450,10 +452,10 @@ def user_import(req, app):
         elif name.endswith(".csv"):
             table_rows = read_csv(upload.data, app.cfg.max_upload_bytes)
         else:
-            return pages.redirect_with("/admin/users", "فقط xlsx یا csv مجاز است.", ok=False)
+            return pages.redirect_with("/admin/users", "فقط xlsx یا csv مجاز است.", ok=False, cfg=app.cfg)
         summary = users.import_users(conn, table_rows, req.get("mode", "upsert"))
     except ValueError as exc:
-        return pages.redirect_with("/admin/users", str(exc), ok=False)
+        return pages.redirect_with("/admin/users", str(exc), ok=False, cfg=app.cfg)
     with db.transaction(conn):
         db.add_audit(conn, admin["username"], "user.import", name or "upload",
                      {"created": summary.created, "updated": summary.updated,
@@ -473,7 +475,7 @@ def user_bulk(req, app):
     session.check_csrf(app.cfg, req, payload)
     names = [normalize_text(n) for n in re.split(r"[,\s]+", req.get("usernames", "")) if normalize_text(n)]
     if not names:
-        return pages.redirect_with("/admin/users", "فهرست کاربران خالی است.", ok=False)
+        return pages.redirect_with("/admin/users", "فهرست کاربران خالی است.", ok=False, cfg=app.cfg)
     op = req.get("op")
     value = normalize_text(req.get("value"))
     if op == "group":
@@ -485,7 +487,7 @@ def user_bulk(req, app):
     with db.transaction(conn):
         db.add_audit(conn, admin["username"], "user.bulk", f"{len(names)} users",
                      {**detail, "affected": count}, req.client_ip)
-    return pages.redirect_with("/admin/users", f"{fmt.fa_digits(count)} کاربر به‌روزرسانی شد.")
+    return pages.redirect_with("/admin/users", f"{fmt.fa_digits(count)} کاربر به‌روزرسانی شد.", cfg=app.cfg)
 
 
 # --------------------------------------------------------------------- groups
@@ -500,7 +502,7 @@ def groups_page(req, app):
     for g in users.list_groups(conn):
         rows.append([
             esc(g["name"]), fmt.gb(g["default_monthly_bytes"]), esc(g["rate_limit"] or "-"),
-            fmt.fa_digits(g["shared_users"]), fmt.fa_digits(g["billing_cycle_days"]),
+            fmt.fa_digits(g["shared_users"]), fmt.fa_digits(g["cycle_months"] or 1),
             "فعال" if g["rollover_extra_quota"] else "خیر", fmt.fa_digits(g["users"]),
             Safe(f'<div class="row"><a class="btn btn-small btn-secondary" href="/admin/groups?edit={g["id"]}">ویرایش</a>'
                  f'<form method="post" action="/admin/groups/{g["id"]}/delete" class="inline">'
@@ -509,7 +511,7 @@ def groups_page(req, app):
                  f'data-confirm="حذف گروه؟">حذف</button></form></div>'),
         ])
     content = render("admin/groups.html",
-                     table=table(["گروه", "حجم پیش‌فرض", "سرعت", "دستگاه", "دوره (روز)",
+                     table=table(["گروه", "حجم پیش‌فرض", "سرعت", "دستگاه", "دوره (ماه)",
                                   "حفظ حجم خریداری‌شده", "کاربران", ""], rows, "گروهی تعریف نشده است."),
                      csrf=session.csrf_for(app.cfg, payload),
                      form_title="ویرایش گروه" if group else "گروه جدید",
@@ -518,7 +520,7 @@ def groups_page(req, app):
                      default_gb=f"{group['default_monthly_bytes'] / 1024**3:.2f}" if group else "0",
                      rate=esc(group["rate_limit"]) if group else "",
                      shared=str(group["shared_users"]) if group else "1",
-                     cycle=str(group["billing_cycle_days"]) if group else "30",
+                     cycle=str(group["cycle_months"] or 1) if group else "1",
                      rollover_checked="checked" if group and group["rollover_extra_quota"] else "")
     return _page(req, app, "گروه‌ها", content, "groups", payload, admin)
 
@@ -529,17 +531,19 @@ def groups_submit(req, app):
     session.check_csrf(app.cfg, req, payload)
     try:
         groups_id = int(req.get("id") or 0) or None
+        cycle_months = max(1, int(normalize_text(req.get("cycle")) or 1))
         users.save_group(conn, req.get("name"),
                          default_gb=float(normalize_text(req.get("default_gb")) or 0),
                          rate_limit=req.get("rate"), shared_users=int(req.get("shared") or 1),
                          rollover=req.get("rollover") == "1",
-                         cycle_days=int(req.get("cycle") or 30), group_id=groups_id)
+                         cycle_days=cycle_months * 30, cycle_months=cycle_months,
+                         group_id=groups_id)
     except (ValueError, TypeError) as exc:
-        return pages.redirect_with("/admin/groups", str(exc), ok=False)
+        return pages.redirect_with("/admin/groups", str(exc), ok=False, cfg=app.cfg)
     with db.transaction(conn):
         db.add_audit(conn, admin["username"], "group.save", req.get("name"),
                      {"id": groups_id}, req.client_ip)
-    return pages.redirect_with("/admin/groups", "گروه ذخیره شد.")
+    return pages.redirect_with("/admin/groups", "گروه ذخیره شد.", cfg=app.cfg)
 
 
 def group_delete(req, app, group_id: str):
@@ -550,8 +554,8 @@ def group_delete(req, app, group_id: str):
     with db.transaction(conn):
         db.add_audit(conn, admin["username"], "group.delete", group_id, None, req.client_ip)
     if not ok:
-        return pages.redirect_with("/admin/groups", "گروه دارای کاربر است یا وجود ندارد.", ok=False)
-    return pages.redirect_with("/admin/groups", "گروه حذف شد.")
+        return pages.redirect_with("/admin/groups", "گروه دارای کاربر است یا وجود ندارد.", ok=False, cfg=app.cfg)
+    return pages.redirect_with("/admin/groups", "گروه حذف شد.", cfg=app.cfg)
 
 
 # ------------------------------------------------------------------- packages
@@ -593,9 +597,9 @@ def packages_submit(req, app):
         sort_order = int(normalize_text(req.get("sort")) or 0)
         package_id = int(req.get("id") or 0) or None
     except ValueError:
-        return pages.redirect_with("/admin/packages", "مقادیر وارد شده نامعتبر است.", ok=False)
+        return pages.redirect_with("/admin/packages", "مقادیر وارد شده نامعتبر است.", ok=False, cfg=app.cfg)
     if not name or volume <= 0 or price < 0:
-        return pages.redirect_with("/admin/packages", "نام، حجم و قیمت را درست وارد کنید.", ok=False)
+        return pages.redirect_with("/admin/packages", "نام، حجم و قیمت را درست وارد کنید.", ok=False, cfg=app.cfg)
     with db.transaction(conn):
         if package_id:
             conn.execute("""UPDATE packages SET name=?, bytes=?, price_irr=?, enabled=?, sort_order=?
@@ -607,7 +611,7 @@ def packages_submit(req, app):
                             VALUES (?, ?, ?, ?, ?)""",
                          (name, volume, price, 1 if req.get("enabled") == "1" else 0, sort_order))
         db.add_audit(conn, admin["username"], "package.save", name, {"id": package_id}, req.client_ip)
-    return pages.redirect_with("/admin/packages", "بسته ذخیره شد.")
+    return pages.redirect_with("/admin/packages", "بسته ذخیره شد.", cfg=app.cfg)
 
 
 # -------------------------------------------------------------------- vouchers
@@ -653,7 +657,7 @@ def vouchers_submit(req, app):
     session.check_csrf(app.cfg, req, payload)
     kind = req.get("kind")
     if kind not in ("gift", "discount"):
-        return pages.redirect_with("/admin/vouchers", "نوع کد نامعتبر است.", ok=False)
+        return pages.redirect_with("/admin/vouchers", "نوع کد نامعتبر است.", ok=False, cfg=app.cfg)
     try:
         count = max(1, min(500, int(normalize_text(req.get("count")) or 1)))
         gift_bytes = users.gb_to_bytes(req.get("gift_gb"))
@@ -662,7 +666,7 @@ def vouchers_submit(req, app):
         max_uses = int(normalize_text(req.get("max_uses")) or 0)
         per_user = int(normalize_text(req.get("per_user")) or 1)
     except ValueError:
-        return pages.redirect_with("/admin/vouchers", "مقادیر نامعتبر است.", ok=False)
+        return pages.redirect_with("/admin/vouchers", "مقادیر نامعتبر است.", ok=False, cfg=app.cfg)
     expires = normalize_text(req.get("expires"))
     expires_jalali = jalali.format_jalali(expires) if jalali.is_valid_jalali(expires) else ""
     expires_at = None
@@ -672,11 +676,11 @@ def vouchers_submit(req, app):
                                        timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     elif expires:
         return pages.redirect_with("/admin/vouchers",
-                                   "تاریخ انقضا را به صورت شمسی (YYYY-MM-DD) وارد کنید.", ok=False)
+                                   "تاریخ انقضا را به صورت شمسی (YYYY-MM-DD) وارد کنید.", ok=False, cfg=app.cfg)
     if kind == "gift" and gift_bytes <= 0:
-        return pages.redirect_with("/admin/vouchers", "حجم هدیه باید بیشتر از صفر باشد.", ok=False)
+        return pages.redirect_with("/admin/vouchers", "حجم هدیه باید بیشتر از صفر باشد.", ok=False, cfg=app.cfg)
     if kind == "discount" and percent <= 0 and amount <= 0:
-        return pages.redirect_with("/admin/vouchers", "درصد یا مبلغ تخفیف را وارد کنید.", ok=False)
+        return pages.redirect_with("/admin/vouchers", "درصد یا مبلغ تخفیف را وارد کنید.", ok=False, cfg=app.cfg)
     codes = vouchers.create(conn, kind=kind, count=count,
                             gift_bytes=gift_bytes if kind == "gift" else 0,
                             discount_percent=percent if kind == "discount" else 0,
@@ -697,12 +701,12 @@ def voucher_toggle(req, app, voucher_id: str):
     session.check_csrf(app.cfg, req, payload)
     voucher = db.q1(conn, "SELECT enabled FROM vouchers WHERE id = ?", (int(voucher_id),))
     if voucher is None:
-        return pages.redirect_with("/admin/vouchers", "کد پیدا نشد.", ok=False)
+        return pages.redirect_with("/admin/vouchers", "کد پیدا نشد.", ok=False, cfg=app.cfg)
     vouchers.set_enabled(conn, int(voucher_id), not voucher["enabled"])
     with db.transaction(conn):
         db.add_audit(conn, admin["username"], "voucher.toggle", voucher_id,
                      {"enabled": not voucher["enabled"]}, req.client_ip)
-    return pages.redirect_with("/admin/vouchers", "وضعیت کد تغییر کرد.")
+    return pages.redirect_with("/admin/vouchers", "وضعیت کد تغییر کرد.", cfg=app.cfg)
 
 
 def vouchers_export(req, app):
@@ -767,7 +771,7 @@ def transaction_reverify(req, app, tx_id: str):
         db.add_audit(conn, admin["username"], "transaction.reverify", tx_id,
                      {"kind": outcome.kind}, req.client_ip)
     ok = outcome.kind in ("paid", "already")
-    return pages.redirect_with("/admin/transactions", outcome.message, ok=ok)
+    return pages.redirect_with("/admin/transactions", outcome.message, ok=ok, cfg=app.cfg)
 
 
 # --------------------------------------------------------------------- tickets
@@ -834,11 +838,11 @@ def ticket_reply(req, app, ticket_id: str):
         tickets.add_message(conn, int(ticket_id), "admin", req.get("body"),
                             status=status if status in tickets.STATUSES else None)
     except ValueError as exc:
-        return pages.redirect_with(f"/admin/tickets/{ticket_id}", str(exc), ok=False)
+        return pages.redirect_with(f"/admin/tickets/{ticket_id}", str(exc), ok=False, cfg=app.cfg)
     with db.transaction(conn):
         db.add_audit(conn, admin["username"], "ticket.reply", ticket_id,
                      {"status": status}, req.client_ip)
-    return pages.redirect_with(f"/admin/tickets/{ticket_id}", "پاسخ ارسال شد.")
+    return pages.redirect_with(f"/admin/tickets/{ticket_id}", "پاسخ ارسال شد.", cfg=app.cfg)
 
 
 # ----------------------------------------------------------------------- audit
@@ -898,7 +902,27 @@ def backup_create(req, app):
     path = worker.backup_now(app.cfg, conn, kind="manual", created_by=admin["username"])
     with db.transaction(conn):
         db.add_audit(conn, admin["username"], "backup.create", path.name, None, req.client_ip)
-    return pages.redirect_with("/admin/backup", f"پشتیبان {path.name} ساخته شد.")
+    return pages.redirect_with("/admin/backup", f"پشتیبان {path.name} ساخته شد.", cfg=app.cfg)
+
+
+# Fresh-password confirmation (backup download + restore) is throttled like
+# login: a reserved attempt counts immediately, success refunds it.
+REAUTH_LIMIT = 5
+REAUTH_WINDOW = 300
+
+
+def _reauth_buckets(req, admin):
+    return [("reauth-ip", req.client_ip),
+            ("reauth-admin", f"{req.client_ip}:{admin['username']}")]
+
+
+def _reauth_reserve(app, req, admin) -> int:
+    limits = [(b, k, REAUTH_LIMIT) for b, k in _reauth_buckets(req, admin)]
+    return session.login_reserve(app.limiter, limits, REAUTH_WINDOW)
+
+
+def _reauth_refund(app, req, admin) -> None:
+    session.login_ok(app.limiter, _reauth_buckets(req, admin))
 
 
 def backup_reauth(req, app):
@@ -911,12 +935,22 @@ def backup_reauth(req, app):
         return web.html("فایل نامعتبر است.", 400)
     if not (app.cfg.backup_dir / name).is_file():
         return web.html("فایل پیدا نشد.", 404)
+    wait = _reauth_reserve(app, req, admin)
+    if wait:
+        with db.transaction(conn):
+            db.add_audit(conn, admin["username"], "backup.reauth.denied", name,
+                         {"reason": "locked"}, req.client_ip, result="denied")
+        return pages.redirect_with(
+            "/admin/backup",
+            f"تأیید رمز موقتاً قفل شده است. {fmt.fa_digits(wait)} ثانیه دیگر دوباره تلاش کنید.",
+            ok=False, cfg=app.cfg)
     password = normalize_text(req.get("password"))
     if not verify_password(password, admin["password_hash"]):
         with db.transaction(conn):
             db.add_audit(conn, admin["username"], "backup.reauth.denied", name,
                          None, req.client_ip, result="denied")
-        return pages.redirect_with("/admin/backup", "رمز ادمین درست نیست.", ok=False)
+        return pages.redirect_with("/admin/backup", "رمز ادمین درست نیست.", ok=False, cfg=app.cfg)
+    _reauth_refund(app, req, admin)
     token = secrets.token_urlsafe(32)
     expires = (datetime.now(timezone.utc) + timedelta(seconds=app.cfg.reauth_ttl)).strftime(
         "%Y-%m-%d %H:%M:%S")
@@ -969,14 +1003,36 @@ def backup_restore(req, app):
     session.check_csrf(app.cfg, req, payload)
     upload = req.file("file")
     if upload is None or not upload.data:
-        return pages.redirect_with("/admin/backup", "فایلی انتخاب نشد.", ok=False)
+        return pages.redirect_with("/admin/backup", "فایلی انتخاب نشد.", ok=False, cfg=app.cfg)
     if len(upload.data) > app.cfg.restore_max_upload_bytes:
-        return pages.redirect_with("/admin/backup", "حجم فایل بیش از حد مجاز است.", ok=False)
+        return pages.redirect_with("/admin/backup", "حجم فایل بیش از حد مجاز است.", ok=False, cfg=app.cfg)
+    # Restore replaces the entire database, so it requires the same fresh
+    # password confirmation as downloading a backup (a stolen admin session
+    # alone must not be enough to plant a crafted database).
+    wait = _reauth_reserve(app, req, admin)
+    if wait:
+        with db.transaction(conn):
+            db.add_audit(conn, admin["username"], "backup.restore.denied", "",
+                         {"reason": "locked"}, req.client_ip, result="denied")
+        return pages.redirect_with(
+            "/admin/backup",
+            f"تأیید رمز موقتاً قفل شده است. {fmt.fa_digits(wait)} ثانیه دیگر دوباره تلاش کنید.",
+            ok=False, cfg=app.cfg)
+    if not verify_password(normalize_text(req.get("password")), admin["password_hash"]):
+        with db.transaction(conn):
+            db.add_audit(conn, admin["username"], "backup.restore.denied", "",
+                         {"reason": "bad-password"}, req.client_ip, result="denied")
+        return pages.redirect_with("/admin/backup", "رمز ادمین درست نیست؛ بازیابی انجام نشد.",
+                                   ok=False, cfg=app.cfg)
+    _reauth_refund(app, req, admin)
+    with db.transaction(conn):
+        db.add_audit(conn, admin["username"], "backup.restore.reauth.ok", "",
+                     None, req.client_ip)
     problem = worker.restore_from_bytes(conn, upload.data, app.cfg,
                                         admin["username"], req.client_ip)
     if problem:
-        return pages.redirect_with("/admin/backup", problem, ok=False)
-    return pages.redirect_with("/admin/backup", "بازیابی انجام شد.")
+        return pages.redirect_with("/admin/backup", problem, ok=False, cfg=app.cfg)
+    return pages.redirect_with("/admin/backup", "بازیابی انجام شد.", cfg=app.cfg)
 
 
 # ------------------------------------------------------------------- settings
@@ -1006,10 +1062,10 @@ def settings_submit(req, app):
         megabytes = max(1, min(1024, int(normalize_text(req.get("megabytes")))))
         daily = max(0, min(10, int(normalize_text(req.get("daily")))))
     except ValueError:
-        return pages.redirect_with("/admin/settings", "مقادیر عددی نامعتبر است.", ok=False)
+        return pages.redirect_with("/admin/settings", "مقادیر عددی نامعتبر است.", ok=False, cfg=app.cfg)
     rate = normalize_text(req.get("rate"))
     if not radius.valid_rate_limit(rate):
-        return pages.redirect_with("/admin/settings", "محدودیت سرعت نامعتبر است.", ok=False)
+        return pages.redirect_with("/admin/settings", "محدودیت سرعت نامعتبر است.", ok=False, cfg=app.cfg)
     with db.transaction(conn):
         for key, value in (("emergency_seconds", seconds),
                            ("emergency_bytes", megabytes * 1024**2),
@@ -1019,4 +1075,4 @@ def settings_submit(req, app):
         db.add_audit(conn, admin["username"], "settings.emergency", "emergency",
                      {"seconds": seconds, "megabytes": megabytes,
                       "rate": rate, "daily": daily}, req.client_ip)
-    return pages.redirect_with("/admin/settings", "تنظیمات ذخیره شد.")
+    return pages.redirect_with("/admin/settings", "تنظیمات ذخیره شد.", cfg=app.cfg)

@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from . import db
+from . import db, emergency
 from .radius import valid_rate_limit
 from .security import clean_username, normalize_text
 
@@ -147,28 +147,36 @@ def list_groups(conn):
 
 def save_group(conn, name: str, *, default_gb: float, rate_limit: str,
                shared_users: int, rollover: bool, cycle_days: int,
+               cycle_months: int = 1,
                group_id: int | None = None) -> None:
     name = normalize_text(name)[:40]
     if not name:
         raise ValueError("نام گروه لازم است.")
     if not valid_rate_limit(rate_limit):
         raise ValueError("محدودیت سرعت نامعتبر است (مثال: 5M/5M).")
+    # cycle_months (Jalali) is authoritative for rollovers; billing_cycle_days
+    # is kept only as the legacy fallback for rows without next_reset_jalali.
     values = (name, gb_to_bytes(default_gb), rate_limit.strip(),
-              max(1, int(shared_users)), 1 if rollover else 0, max(1, int(cycle_days)))
+              max(1, int(shared_users)), 1 if rollover else 0,
+              max(1, int(cycle_days)), max(1, int(cycle_months)))
     with db.transaction(conn):
         if group_id:
+            old = db.q1(conn, "SELECT name FROM user_groups WHERE id = ?", (group_id,))
             conn.execute(
                 """UPDATE user_groups SET name=?, default_monthly_bytes=?, rate_limit=?,
-                          shared_users=?, rollover_extra_quota=?, billing_cycle_days=?
+                          shared_users=?, rollover_extra_quota=?, billing_cycle_days=?,
+                          cycle_months=?
                     WHERE id=?""", (*values, group_id))
             # keep radusergroup in sync with a renamed group
-            conn.execute("UPDATE radusergroup SET groupname=? WHERE groupname=?", (name, name))
+            if old is not None and old["name"] != name:
+                conn.execute("UPDATE radusergroup SET groupname=? WHERE groupname=?",
+                             (name, old["name"]))
         else:
             conn.execute(
                 """INSERT INTO user_groups
                    (name, default_monthly_bytes, rate_limit, shared_users,
-                    rollover_extra_quota, billing_cycle_days)
-                   VALUES (?, ?, ?, ?, ?, ?)""", values)
+                    rollover_extra_quota, billing_cycle_days, cycle_months)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""", values)
 
 
 def delete_group(conn, group_id: int) -> bool:
@@ -206,10 +214,14 @@ def bulk_bonus(conn, usernames: Iterable[str], group: str | None, bonus_bytes: i
         else:
             targets = list(usernames)
         for username in targets:
-            count += conn.execute(
-                "UPDATE subscribers SET extra_quota_bytes = extra_quota_bytes + ?, enabled = 1 WHERE username = ?",
-                (max(0, bonus_bytes), username)).rowcount
+            if db.get_subscriber(conn, username) is None:
+                continue
+            # Settle like every other credit path (clears an active pass,
+            # covers its overshoot) but never silently re-enable an account
+            # an admin disabled: that is reserved for the payment path.
+            emergency.settle_payment(conn, username, max(0, bonus_bytes), reactivate=False)
             db.enqueue_kick(conn, username, reason="quota-credit")
+            count += 1
     return count
 
 

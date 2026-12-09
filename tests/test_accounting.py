@@ -100,7 +100,15 @@ class AccountingTest(unittest.TestCase):
         self.assertEqual(sub["extra_quota_bytes"], 0)
 
     def test_archiving_does_not_change_usage(self):
-        self.session(sid="old", ino=5000, stop=True, start="2020-01-01 00:00:00")
+        # A recently closed session (36h old): archived by the 1-day rule but
+        # still inside the archive retention cap (2x archive_days).
+        self.conn.execute(
+            """INSERT INTO radacct (acctsessionid, acctuniqueid, username,
+                   acctstarttime, acctupdatetime, acctstoptime, acctinputoctets,
+                   acctoutputoctets, acctinputgigawords, acctoutputgigawords)
+               VALUES ('old', 'old-u', 'ali', datetime('now', '-36 hours'),
+                       datetime('now', '-36 hours'), datetime('now', '-35 hours'),
+                       5000, 0, 0, 0)""")
         used_before = self.used()
         stats = worker.prune(self.conn, prune_days=30, archive_days=1)
         self.assertEqual(stats["archived"], 1)
