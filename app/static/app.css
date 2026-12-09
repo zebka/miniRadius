@@ -83,7 +83,7 @@ body {
   color: var(--text);
   font-family: 'Dastkhat', 'Dastkhat FaNum', Vazirmatn, "Segoe UI", Tahoma, sans-serif;
   font-size: 15.5px;
-  line-height: 1.75;
+  line-height: 1.85;
 }
 
 /* Interaction affordances (base layer, once): pointer cursor on controls,
@@ -232,14 +232,14 @@ button.slink { width: 100%; background: none; border: 0; font: inherit; text-ali
 .progress.tone-err > span { background: var(--err); }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: .7rem; }
 .stat { background: var(--surface-2); border-radius: 10px; padding: .55rem .7rem; }
-.stat .label { color: var(--muted); font-size: .78rem; display: block; line-height: 1.5; }
-.stat .value { font-weight: 700; line-height: 1.35; font-family: 'Dastkhat FaNum', 'Dastkhat', Vazirmatn, Tahoma, sans-serif; }
+.stat .label { color: var(--muted); font-size: .78rem; display: block; line-height: 1.5; margin-bottom: .15rem; }
+.stat .value { font-weight: 700; line-height: 1.5; font-family: 'Dastkhat FaNum', 'Dastkhat', Vazirmatn, Tahoma, sans-serif; }
 /* Admin dashboard strip: stats as one divided ledger row, not 8 equal cards. */
 .container > .stats {
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   grid-template-columns: repeat(4, 1fr); gap: 0; overflow: hidden; padding: 0;
 }
-.container > .stats .stat { background: transparent; border-radius: 0; padding: .6rem .9rem; border-inline-start: 1px solid var(--line); }
+.container > .stats .stat { background: transparent; border-radius: 0; padding: .85rem 1rem; border-inline-start: 1px solid var(--line); }
 .container > .stats .stat:nth-child(4n+1) { border-inline-start: 0; }
 .container > .stats .stat:nth-child(n+5) { border-top: 1px solid var(--line); }
 .container > .stats .value { font-weight: 800; font-size: 1.12rem; }
@@ -360,10 +360,10 @@ pre.log {
   }
   .table-wrap tr {
     border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
-    padding: .5rem .8rem; margin-bottom: .7rem;
+    padding: .7rem .95rem; margin-bottom: .8rem;
   }
   .table-wrap td {
-    border-bottom: 0; padding: .35rem .1rem;
+    border-bottom: 0; padding: .5rem .25rem;
     display: flex; justify-content: space-between; align-items: center; gap: 1rem;
   }
   .table-wrap td::before {
@@ -374,6 +374,6 @@ pre.log {
 
 @media (max-width: 640px) {
   th, td { padding: .45rem .5rem; }
-  .card { padding: .8rem .9rem; }
-  .container { gap: .8rem; }
+  .card { padding: .95rem 1rem; }
+  .container { gap: 1rem; }
 }
