@@ -2,8 +2,8 @@
 
 <section class="card">
   <form method="get" action="/admin/transactions" class="row" data-autosubmit>
-    <select name="status" style="max-width:200px">{{statuses}}</select>
-    <input type="search" name="q" value="{{search}}" placeholder="نام کاربری یا RefID" style="max-width:260px">
+    <label class="sr-only" for="tx-status">وضعیت</label><select id="tx-status" name="status" style="max-width:200px">{{statuses}}</select>
+    <label class="sr-only" for="tx-q">جستجو</label><input id="tx-q" type="search" name="q" value="{{search}}" placeholder="نام کاربری یا RefID" style="max-width:260px">
     <button class="btn btn-secondary" type="submit">فیلتر</button>
     <span class="spacer"></span>
     <span class="muted">مجموع پرداخت‌شده: {{total_paid}}</span>

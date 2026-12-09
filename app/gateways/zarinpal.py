@@ -39,7 +39,7 @@ class ZarinPalGateway:
         self.timeout = timeout
         self._opener = opener or urllib.request.urlopen
 
-    # ------------------------------------------------------------------ http
+    # http
     def _post(self, path: str, payload: dict) -> dict:
         if not self.merchant_id:
             return {"errors": {"message": "ZARINPAL_MERCHANT is not configured"}}
@@ -55,7 +55,7 @@ class ZarinPalGateway:
             log.warning("zarinpal %s failed: %s", path, exc)
             return {"errors": {"message": str(exc)}, "_transport_error": True}
 
-    # --------------------------------------------------------------- public
+    # public
     def request(self, amount_irr: int, description: str, callback_url: str,
                 mobile: str = "") -> PaymentRequest:
         payload: dict[str, Any] = {

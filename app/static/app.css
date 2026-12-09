@@ -92,9 +92,20 @@ h3 { font-size: .98rem; font-weight: 700; margin: 0 0 .35rem; }
 p { margin: .35rem 0 .75rem; }
 small, .muted { color: var(--muted); }
 code, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; direction: ltr; unicode-bidi: embed; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+.skip-link {
+  position: absolute; inset-inline-start: 1rem; top: -60px; z-index: 50;
+  background: var(--surface); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: .5rem .9rem; min-height: 44px;
+  display: inline-flex; align-items: center;
+}
+.skip-link:focus-visible { top: .5rem; }
 .num { font-family: 'Dastkhat FaNum', 'Dastkhat', Vazirmatn, Tahoma, sans-serif; }
 
-/* ---------------------------------------------------------------- shell + sidebar */
+/* shell + sidebar */
 /* Right sidebar (start side in RTL). Collapsed: a 68px icon rail; the
    collapse chevron flips 180 degrees so it points toward the content. */
 .shell { display: flex; align-items: stretch; }
@@ -168,7 +179,7 @@ button.slink { width: 100%; background: none; border: 0; font: inherit; text-ali
   .mbar { display: flex; }
 }
 
-/* --------------------------------------------------------------- layout */
+/* layout */
 .container {
   width: min(1080px, 100% - 2rem);
   margin: 1.1rem auto 1.6rem;
@@ -191,7 +202,7 @@ button.slink { width: 100%; background: none; border: 0; font: inherit; text-ali
 .card > h2:first-child { margin-top: 0; }
 .card-soft { background: var(--surface-2); }
 
-/* --------------------------------------------------------------- usage */
+/* usage */
 .usage-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem 1rem; }
 .usage-big { font-size: 1.9rem; font-weight: 800; font-family: 'Dastkhat FaNum', 'Dastkhat', Vazirmatn, Tahoma, sans-serif; }
 .progress {
@@ -222,7 +233,7 @@ button.slink { width: 100%; background: none; border: 0; font: inherit; text-ali
   .container > .stats .stat:nth-child(n+3) { border-top: 1px solid var(--line); }
 }
 
-/* --------------------------------------------------------------- forms */
+/* forms */
 label { display: block; font-size: .86rem; color: var(--muted); margin-bottom: .2rem; }
 input[type=text], input[type=password], input[type=number], input[type=date],
 input[type=search], select, textarea {
@@ -255,7 +266,7 @@ button.link {
 }
 button.link:hover { color: var(--err); text-decoration: underline; }
 
-/* --------------------------------------------------------------- tables */
+/* tables */
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
 table { width: 100%; border-collapse: collapse; font-size: .88rem; }
 th, td { padding: .55rem .65rem; text-align: right; border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -263,12 +274,12 @@ th { background: var(--surface-2); font-weight: 700; color: var(--muted); white-
 tr:last-child td { border-bottom: 0; }
 .empty { color: var(--muted); text-align: center; padding: 1rem; line-height: 1.8; }
 
-/* --------------------------------------------------------------- misc */
+/* misc */
 .flash { padding: .7rem .9rem; border-radius: 10px; border: 1px solid transparent; }
 .flash-ok { background: var(--ok-bg); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 25%, transparent); }
 .flash-err { background: var(--err-bg); color: var(--err); border-color: color-mix(in srgb, var(--err) 25%, transparent); }
 .badge {
-  display: inline-block; padding: .1rem .5rem; border-radius: 999px;
+  display: inline-block; white-space: nowrap; padding: .1rem .5rem; border-radius: 999px;
   font-size: .76rem; font-weight: 600; background: var(--surface-2); color: var(--muted);
 }
 .badge-ok, .badge-success { background: var(--ok-bg); color: var(--ok); }

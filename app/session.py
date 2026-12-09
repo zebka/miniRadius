@@ -55,7 +55,7 @@ def clear(req: Request, resp: Response, role: str) -> None:
     resp.set_cookie(name, "", max_age=0, secure=req.secure, httponly=True, samesite="Lax")
 
 
-# --------------------------------------------------------------- student auth
+# student auth
 def current_student(cfg, req, conn):
     payload = read(cfg, req, "student")
     if payload is None:
@@ -92,7 +92,7 @@ def require_student(cfg, req, conn):
     return payload, sub
 
 
-# ----------------------------------------------------------------- admin auth
+# admin auth
 def current_admin(cfg, req, conn):
     payload = read(cfg, req, "admin")
     if payload is None:
@@ -112,7 +112,7 @@ def require_admin(cfg, req, conn):
     return payload, admin
 
 
-# ------------------------------------------------------------------ CSRF / misc
+# CSRF / misc
 def csrf_for(cfg, payload) -> str:
     return security.csrf_token(cfg.secret_key, payload["sid"])
 
@@ -133,7 +133,7 @@ def throttle(cfg, limiter, bucket: str, key: str,
                         retry_after=wait)
 
 
-# ----------------------------------------------------------- login throttling
+# login throttling
 # Only *failed* logins count towards the limit: a correct password always
 # works, and a locked account answers with 429 instead of "wrong password" so
 # the two situations can be told apart.
@@ -154,8 +154,8 @@ def login_failed(limiter, buckets) -> None:
 def login_reserve(limiter, bucket_limits, window: int) -> int:
     """Atomically reserve one login attempt across all buckets (see
     ``RateLimiter.try_reserve``). Returns seconds to wait, 0 if reserved.
-    A reservation counts immediately — parallel guesses cannot slip past
-    the check — and the caller refunds it via ``login_ok`` on success."""
+    A reservation counts immediately, parallel guesses cannot slip past
+    the check, and the caller refunds it via ``login_ok`` on success."""
     return limiter.try_reserve(bucket_limits, window)
 
 

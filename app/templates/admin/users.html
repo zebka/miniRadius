@@ -6,9 +6,9 @@
 
 <section class="card">
   <form method="get" action="/admin/users" class="row" data-autosubmit>
-    <input type="search" name="q" value="{{search}}" placeholder="جستجوی نام کاربری یا توضیح" style="max-width:260px">
-    <select name="group" style="max-width:180px">{{groups}}</select>
-    <select name="state" style="max-width:170px">{{states}}</select>
+    <label class="sr-only" for="us-q">جستجو</label><input id="us-q" type="search" name="q" value="{{search}}" placeholder="جستجوی نام کاربری یا توضیح" style="max-width:260px">
+    <label class="sr-only" for="us-group">گروه</label><select id="us-group" name="group" style="max-width:180px">{{groups}}</select>
+    <label class="sr-only" for="us-state">وضعیت</label><select id="us-state" name="state" style="max-width:170px">{{states}}</select>
     <button class="btn btn-secondary" type="submit">فیلتر</button>
     <span class="spacer"></span>
     <span class="muted">{{total}} کاربر</span>
@@ -26,8 +26,8 @@
   <h2>ورود گروهی (Excel / CSV)</h2>
   <form method="post" action="/admin/users/import" enctype="multipart/form-data" class="row">
     <input type="hidden" name="_csrf" value="{{csrf}}">
-    <input type="file" name="file" accept=".xlsx,.csv" required style="max-width:280px">
-    <select name="mode" style="max-width:170px">
+    <label class="sr-only" for="us-file">فایل ورودی</label><input id="us-file" type="file" name="file" accept=".xlsx,.csv" required style="max-width:280px">
+    <label class="sr-only" for="us-mode">حالت واردسازی</label><select id="us-mode" name="mode" style="max-width:170px">
       <option value="upsert">ایجاد/به‌روزرسانی</option>
       <option value="create">فقط ایجاد</option>
       <option value="update">فقط به‌روزرسانی</option>
@@ -42,12 +42,12 @@
   <h2>عملیات گروهی</h2>
   <form method="post" action="/admin/users/bulk" class="row">
     <input type="hidden" name="_csrf" value="{{csrf}}">
-    <input name="usernames" placeholder="نام کاربری‌ها با کاما جدا شوند" style="flex:1 1 240px">
-    <select name="op" style="max-width:190px">
+    <label class="sr-only" for="us-usernames">نام کاربری‌ها</label><input id="us-usernames" name="usernames" placeholder="نام کاربری‌ها با کاما جدا شوند" style="flex:1 1 240px">
+    <label class="sr-only" for="us-op">عملیات</label><select id="us-op" name="op" style="max-width:190px">
       <option value="bonus">افزودن حجم هدیه</option>
       <option value="group">تغییر گروه</option>
     </select>
-    <input name="value" placeholder="مقدار (GB یا نام گروه)" style="max-width:190px">
+    <label class="sr-only" for="us-value">مقدار</label><input id="us-value" name="value" placeholder="مقدار (GB یا نام گروه)" style="max-width:190px">
     <button class="btn" type="submit" data-confirm="این عملیات روی همه کاربران فهرست‌شده اعمال می‌شود. ادامه می‌دهید؟">اجرا</button>
   </form>
 </section>

@@ -149,7 +149,7 @@ def settle_payment(conn, username: str, purchased_bytes: int,
     overshoot = max(0, int(sub["used_bytes"]) - int(sub["quota_bytes"]))
     # Cover overshoot whenever a pass was granted (its ceiling is still on
     # the row), even if it expired seconds ago and the worker has not swept
-    # it yet — not only while it is still technically active.
+    # it yet, not only while it is still technically active.
     pass_ceiling = int(sub["emergency_limit_used_bytes"] or 0)
     extra = pass_ceiling if pass_ceiling > 0 else 0
     credited = max(0, int(purchased_bytes)) + (overshoot if extra else 0)

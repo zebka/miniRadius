@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS emergency_passes (
 );
 CREATE INDEX IF NOT EXISTS idx_emergency_user ON emergency_passes(username, id);
 
--- ---------------------------------------------------------------- FreeRADIUS
+-- FreeRADIUS
 CREATE TABLE IF NOT EXISTS radcheck (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     username  TEXT NOT NULL DEFAULT '',
@@ -202,7 +202,7 @@ CREATE TABLE IF NOT EXISTS radacct_archive (
     framedipaddress     TEXT
 );
 
--- ---------------------------------------------------------------- Portal
+-- Portal
 CREATE TABLE IF NOT EXISTS packages (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT    NOT NULL,
@@ -359,7 +359,7 @@ CREATE TABLE IF NOT EXISTS restores (
     created_at            TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
--- ---------------------------------------------------------------- Views used
+-- Views used
 -- by FreeRADIUS. rlm_sql expects (id, username, attribute, value, op).
 -- An active Emergency Payment Pass is the ONLY way a zero-quota user may still
 -- authenticate; it never applies to disabled accounts.
@@ -554,7 +554,7 @@ def _dedupe_radacct(conn: sqlite3.Connection) -> None:
 
     A retransmitted Accounting-Start after a radiusd restart used to insert a
     second row for the same session, and every later interim update then fired
-    the accounting trigger once per row — double-counting the quota. Keep the
+    the accounting trigger once per row, double-counting the quota. Keep the
     earliest row, subtract each duplicate's counters from the subscriber (the
     trigger added exactly those bytes when the duplicate was updated), then
     let init_db install the unique index that prevents recurrence.
@@ -736,9 +736,7 @@ def init_db(db_path: str, default_group: str = "default",
         conn.close()
 
 
-# ---------------------------------------------------------------------------
 # Subscriber helpers
-# ---------------------------------------------------------------------------
 
 def group_id_for(conn: sqlite3.Connection, name: str) -> int:
     row = q1(conn, "SELECT id FROM user_groups WHERE name = ?", (name,))

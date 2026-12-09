@@ -104,7 +104,7 @@ class Config:
     default_password: str
     extras: dict = field(default_factory=dict)
 
-    # ------------------------------------------------------------------ utils
+    # utils
     @property
     def db_url(self) -> str:
         return str(self.db_path)

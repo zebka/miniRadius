@@ -17,7 +17,7 @@
   <h2>پاسخ مدیریت</h2>
   <form method="post" action="/admin/tickets/{{ticket_id}}">
     <input type="hidden" name="_csrf" value="{{csrf}}">
-    <div class="field"><textarea name="body" required maxlength="4000" placeholder="متن پاسخ..."></textarea></div>
+    <div class="field"><label class="sr-only" for="admin-reply-body">متن پاسخ</label><textarea id="admin-reply-body" name="body" required maxlength="4000" placeholder="متن پاسخ..."></textarea></div>
     <div class="field"><label for="status">وضعیت</label>
       <select id="status" name="status">{{statuses}}</select></div>
     <button class="btn" type="submit">ارسال پاسخ</button>

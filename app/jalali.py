@@ -1,4 +1,4 @@
-"""Pure-Python Jalali (Shamsi) calendar — no third-party packages.
+"""Pure-Python Jalali (Shamsi) calendar: no third-party packages.
 
 All billing cycles and coupon expiries are expressed in this calendar. SQLite
 never does Persian calendar arithmetic; it only stores UTC timestamps and the

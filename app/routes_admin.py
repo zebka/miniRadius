@@ -78,7 +78,7 @@ def build_router() -> web.Router:
     return router
 
 
-# --------------------------------------------------------------------- helpers
+# helpers
 def _page(req, app, title: str, content: str, active: str, payload, admin,
           status: int = 200, extra_flash: str = "") -> web.Response:
     nav = pages.admin_nav(admin, session.csrf_for(app.cfg, payload), active)
@@ -131,7 +131,7 @@ def _thread(messages) -> Safe:
     return Safe('<div class="messages">' + "".join(parts) + "</div>")
 
 
-# ----------------------------------------------------------------------- login
+# login
 def login_form(req, app):
     if session.current_admin(app.cfg, req, app.conn)[1] is not None:
         return web.redirect("/admin", 303)
@@ -181,7 +181,7 @@ def logout(req, app):
     return resp
 
 
-# ------------------------------------------------------------------- dashboard
+# dashboard
 def dashboard(req, app):
     conn = app.conn
     payload, admin = session.require_admin(app.cfg, req, conn)
@@ -227,7 +227,7 @@ def dashboard(req, app):
     return _page(req, app, "داشبورد", content, "home", payload, admin)
 
 
-# ----------------------------------------------------------------------- users
+# users
 def _groups_options(conn, selected: str = "", include_all: bool = False) -> Safe:
     items = [("", "همه گروه‌ها")] if include_all else []
     items += [(g["name"], g["name"]) for g in db.q(conn, "SELECT name FROM user_groups ORDER BY name")]
@@ -414,7 +414,7 @@ def user_delete(req, app, username: str):
     return pages.redirect_with("/admin/users", "کاربر حذف شد.", cfg=app.cfg)
 
 
-# -------------------------------------------------------------------- exports
+# exports
 def user_export(req, app):
     conn = app.conn
     payload, admin = session.require_admin(app.cfg, req, conn)
@@ -492,7 +492,7 @@ def user_bulk(req, app):
     return pages.redirect_with("/admin/users", f"{fmt.fa_digits(count)} کاربر به‌روزرسانی شد.", cfg=app.cfg)
 
 
-# --------------------------------------------------------------------- groups
+# groups
 def groups_page(req, app):
     conn = app.conn
     payload, admin = session.require_admin(app.cfg, req, conn)
@@ -560,7 +560,7 @@ def group_delete(req, app, group_id: str):
     return pages.redirect_with("/admin/groups", "گروه حذف شد.", cfg=app.cfg)
 
 
-# ------------------------------------------------------------------- packages
+# packages
 def packages_page(req, app):
     conn = app.conn
     payload, admin = session.require_admin(app.cfg, req, conn)
@@ -616,7 +616,7 @@ def packages_submit(req, app):
     return pages.redirect_with("/admin/packages", "بسته ذخیره شد.", cfg=app.cfg)
 
 
-# -------------------------------------------------------------------- vouchers
+# vouchers
 def vouchers_page(req, app, created: list[str] | None = None):
     conn = app.conn
     payload, admin = session.require_admin(app.cfg, req, conn)
@@ -721,7 +721,7 @@ def vouchers_export(req, app):
                              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
-# ---------------------------------------------------------------- transactions
+# transactions
 def transactions_page(req, app):
     conn = app.conn
     payload, admin = session.require_admin(app.cfg, req, conn)
@@ -776,7 +776,7 @@ def transaction_reverify(req, app, tx_id: str):
     return pages.redirect_with("/admin/transactions", outcome.message, ok=ok, cfg=app.cfg)
 
 
-# --------------------------------------------------------------------- tickets
+# tickets
 def tickets_page(req, app):
     conn = app.conn
     payload, admin = session.require_admin(app.cfg, req, conn)
@@ -847,7 +847,7 @@ def ticket_reply(req, app, ticket_id: str):
     return pages.redirect_with(f"/admin/tickets/{ticket_id}", "پاسخ ارسال شد.", cfg=app.cfg)
 
 
-# ----------------------------------------------------------------------- audit
+# audit
 def audit_page(req, app):
     conn = app.conn
     payload, admin = session.require_admin(app.cfg, req, conn)
@@ -860,7 +860,7 @@ def audit_page(req, app):
     return _page(req, app, "گزارش", content, "audit", payload, admin)
 
 
-# ---------------------------------------------------------------------- backup
+# backup
 def _backup_files(app, csrf: str) -> str:
     parts = ["<ul>"]
     files = sorted(app.cfg.backup_dir.glob("radius-*.db"),
@@ -1081,7 +1081,7 @@ def router_script(req, app):
                              "text/plain; charset=utf-8")
 
 
-# ------------------------------------------------------------------- settings
+# settings
 def settings_page(req, app):
     conn = app.conn
     payload, admin = session.require_admin(app.cfg, req, conn)

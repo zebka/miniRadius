@@ -172,11 +172,11 @@ def verify_and_credit(conn, gateway, authority: str, psp_status: str = "OK") -> 
     other writer behind the 5 s busy timeout. Three outcomes leave the
     transaction untouched instead of poisoning it:
 
-    * transport error — the PSP was never reached, nothing was decided;
-    * PSP refusal / not-yet-paid — the user may still complete the payment
+    * transport error: the PSP was never reached, nothing was decided;
+    * PSP refusal / not-yet-paid: the user may still complete the payment
       (reconcile probes authorities from 120 s of age, often before the
       user has paid), so the row stays payable;
-    * code 101 — "already verified" only reaches this branch while the row
+    * code 101: "already verified" only reaches this branch while the row
       is still unpaid (a committed credit short-circuits above), so it is
       credited through the same guarded pending->paid transition. That is
       what rescues a payment whose first verify committed at the PSP but

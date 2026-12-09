@@ -38,7 +38,7 @@ def build_router() -> web.Router:
     return router
 
 
-# --------------------------------------------------------------------- helpers
+# helpers
 def _login_page(req, error: str = "", username: str = "",
                 status: int = 200, retry_after: int = 0) -> web.Response:
     body = render("login.html",
@@ -94,7 +94,7 @@ def _session_history(conn, username: str, limit: int = 30) -> Safe:
     return table(["شروع", "پایان", "IP", "مصرف", "مدت"], data, "نشستی ثبت نشده است.")
 
 
-# -------------------------------------------------------------------- dashboard
+# dashboard
 def dashboard(req, app):
     conn = app.conn
     payload, sub = session.require_student(app.cfg, req, conn)
@@ -212,7 +212,7 @@ def healthz(req, app):
     return web.json_response(checks, 200 if ok else 503)
 
 
-# ------------------------------------------------------------------------ login
+# login
 def login_form(req, app):
     if session.current_student(app.cfg, req, app.conn)[1] is not None:
         return web.redirect("/", 303)
@@ -266,7 +266,7 @@ def logout(req, app):
     return resp
 
 
-# ---------------------------------------------------------------------- history
+# history
 def history(req, app):
     conn = app.conn
     payload, sub = session.require_student(app.cfg, req, conn)
@@ -290,7 +290,7 @@ def history(req, app):
                                  flash=pages.flash_from(req, app.cfg)))
 
 
-# -------------------------------------------------------------------------- buy
+# buy
 def _package_options(packages) -> Safe:
     if not packages:
         return Safe('<p class="empty">در حال حاضر بسته‌ای برای فروش فعال نیست.</p>')
@@ -356,7 +356,7 @@ def buy_submit(req, app):
     return web.redirect(pr.url, 303)
 
 
-# --------------------------------------------------------------------- callback
+# callback
 def payment_callback(req, app):
     conn = app.conn
     authority = normalize_text(req.query("Authority") or req.query("authority"))
@@ -380,7 +380,7 @@ def payment_callback(req, app):
     return pages.redirect_with("/buy", outcome.message or "پرداخت ناموفق بود.", ok=False, cfg=app.cfg)
 
 
-# ----------------------------------------------------------------------- redeem
+# redeem
 def redeem_form(req, app, error: str = ""):
     conn = app.conn
     payload, sub = session.require_student(app.cfg, req, conn)
@@ -412,7 +412,7 @@ def redeem_submit(req, app):
     return pages.redirect_with("/redeem", f"{result.message} ({fmt.human_bytes(result.bytes_added)})", cfg=app.cfg)
 
 
-# --------------------------------------------------------------------- password
+# password
 def password_form(req, app):
     conn = app.conn
     payload, sub = session.require_student(app.cfg, req, conn)
@@ -459,7 +459,7 @@ def password_submit(req, app):
     return resp
 
 
-# ------------------------------------------------------------------------- kick
+# kick
 def kick(req, app):
     conn = app.conn
     payload, sub = session.require_student(app.cfg, req, conn)
@@ -472,7 +472,7 @@ def kick(req, app):
     return pages.redirect_with("/", "نشست فعال پیدا نشد.", ok=False, cfg=app.cfg)
 
 
-# ------------------------------------------------------------------- emergency
+# emergency
 def emergency_grant(req, app):
     conn = app.conn
     payload, sub = session.require_student(app.cfg, req, conn)
@@ -481,7 +481,7 @@ def emergency_grant(req, app):
     return pages.redirect_with("/", message, ok=ok, cfg=app.cfg)
 
 
-# ---------------------------------------------------------------------- tickets
+# tickets
 def ticket_list(req, app):
     conn = app.conn
     payload, sub = session.require_student(app.cfg, req, conn)

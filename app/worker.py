@@ -62,7 +62,7 @@ def heartbeat(conn, stats: dict | None = None) -> None:
                tick_count = worker_status.tick_count + 1, last_error = ''""")
 
 
-# -------------------------------------------------------------------- kicks
+# kicks
 _POLICY_KICK_REASONS = {"disabled", "quota-exhausted", "emergency-expired"}
 # Credit-driven kicks first try a CoA rate push (the session stays up with
 # its new speed, like User Manager plan changes); only a NAK/timeout falls
@@ -219,7 +219,7 @@ def enforce(conn) -> dict[str, int]:
     return stats
 
 
-# --------------------------------------------------------------- maintenance
+# maintenance
 def prune(conn, prune_days: int = 30, archive_days: int = 120) -> dict:
     # Zombie sessions: a NAS that lost power (or a Stop packet we never got)
     # leaves rows that look online forever, are never archived and keep
@@ -263,7 +263,7 @@ def prune(conn, prune_days: int = 30, archive_days: int = 120) -> dict:
             "zombies": zombies, "archive_expired": archived_deleted}
 
 
-# -------------------------------------------------------------------- backup
+# backup
 def backup_now(cfg, conn, kind: str = "scheduled", created_by: str = "system") -> Path:
     """Online, consistent copy via VACUUM INTO (safe while radiusd is writing)."""
     cfg.backup_dir.mkdir(parents=True, exist_ok=True)
@@ -443,7 +443,7 @@ def restore_from_bytes(conn, data: bytes, cfg=None, admin: str = "system",
             pass
 
 
-# ------------------------------------------------------------------ the loop
+# the loop
 def run_once(cfg, conn, gateway=None) -> dict:
     stats = {"enforce": enforce(conn)}
     stats["kicks"] = process_kicks(cfg, conn)

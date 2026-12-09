@@ -282,9 +282,7 @@ def run_cycle_rollovers(conn) -> int:
     return count
 
 
-# ---------------------------------------------------------------------------
 # Bulk import / export
-# ---------------------------------------------------------------------------
 
 def _normalize_headers(row: list[Any]) -> list[str]:
     out = []

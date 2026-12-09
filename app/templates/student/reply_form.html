@@ -3,7 +3,7 @@
   <form method="post" action="{{action}}">
     <input type="hidden" name="_csrf" value="{{csrf}}">
     <div class="field">
-      <textarea name="body" required maxlength="4000" placeholder="متن پیام..."></textarea>
+      <label class="sr-only" for="stu-reply-body">متن پیام</label><textarea id="stu-reply-body" name="body" required maxlength="4000" placeholder="متن پیام..."></textarea>
     </div>
     <button class="btn" type="submit">ارسال</button>
   </form>

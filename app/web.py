@@ -151,9 +151,7 @@ def parse_cookies(header: str) -> dict[str, str]:
     return {k: morsel.value for k, morsel in jar.items()}
 
 
-# --------------------------------------------------------------------------
 # Form / multipart parsing
-# --------------------------------------------------------------------------
 
 def parse_form(req: Request, max_bytes: int) -> None:
     ctype = req.header("content-type")
@@ -206,9 +204,7 @@ def parse_multipart(body: bytes, boundary: str, max_bytes: int) -> tuple[dict[st
     return form, files
 
 
-# --------------------------------------------------------------------------
 # Router + app
-# --------------------------------------------------------------------------
 
 Handler = Callable[[Request, "App"], Response]
 
@@ -254,7 +250,7 @@ class App:
 
         return db.get_conn(self.db_path)
 
-    # --------------------------------------------------------------- dispatch
+    # dispatch
     def dispatch(self, req: Request) -> Response:
         try:
             # Backup restore uploads a whole database; every other POST keeps
@@ -328,9 +324,7 @@ def render_error(status: int, message: str) -> str:
     return render("error.html", status=str(status), message=esc(message))
 
 
-# --------------------------------------------------------------------------
 # HTTP server
-# --------------------------------------------------------------------------
 
 class _Handler(BaseHTTPRequestHandler):
     server_version = "miniRadius"

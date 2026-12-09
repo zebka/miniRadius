@@ -242,7 +242,7 @@ def _col_index(letters: str) -> int:
     return index - 1
 
 
-# ------------------------------------------------------------------ CSV (BOM)
+# CSV (BOM)
 def write_csv(rows: list[list]) -> bytes:
     import csv
 

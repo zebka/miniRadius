@@ -20,7 +20,7 @@ from dataclasses import dataclass
 GIGA = 4294967296
 
 
-# --------------------------------------------------------------- 64-bit quota
+# 64-bit quota
 def split_bytes(total: int) -> tuple[int, int]:
     """Split a byte count into (Mikrotik-Total-Limit, ...-Gigawords)."""
     total = max(0, int(total))
@@ -31,7 +31,7 @@ def join_bytes(low: int, high: int) -> int:
     return max(0, int(low)) + max(0, int(high)) * GIGA
 
 
-# --------------------------------------------------------------------- CHAP
+# CHAP
 def chap_md5(password: str, challenge: bytes, ident: int) -> bytes:
     """RFC 1994 CHAP response: MD5(Id | password | challenge)."""
     return hashlib.md5(bytes([ident & 0xFF]) + password.encode("utf-8") + challenge).digest()
@@ -43,7 +43,7 @@ def verify_chap(password: str, challenge: bytes, response: bytes, ident: int) ->
     return hmac.compare_digest(chap_md5(password, challenge, ident), response)
 
 
-# --------------------------------------------------------------- NT password
+# NT password
 def _md4(data: bytes) -> bytes:
     """Pure-Python MD4 (RFC 1320). OpenSSL 3 dropped MD4 from the default
     provider, so hashlib.md4 is unavailable in the container."""
@@ -118,7 +118,7 @@ def nt_password(password: str) -> str:
     return _md4(password.encode("utf-16-le")).hex()
 
 
-# --------------------------------------------------------------- rate limits
+# rate limits
 _RATE_RE = re.compile(r"^\d+(k|K|m|M|g|G)?(/\d+(k|K|m|M|g|G)?)?$")
 
 
@@ -129,7 +129,7 @@ def valid_rate_limit(value: str) -> bool:
     return all(_RATE_RE.match(part.strip()) for part in value.split())
 
 
-# --------------------------------------------------------------- disconnects
+# disconnects
 @dataclass(slots=True)
 class KickResult:
     ok: bool

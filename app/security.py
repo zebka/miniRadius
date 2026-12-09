@@ -17,9 +17,7 @@ import threading
 import time
 from typing import Any
 
-# --------------------------------------------------------------------------
 # Input normalisation
-# --------------------------------------------------------------------------
 
 _PERSIAN = "۰۱۲۳۴۵۶۷۸۹"
 _ARABIC = "٠١٢٣٤٥٦٧٨٩"
@@ -64,9 +62,7 @@ def clean_username(value: Any) -> str:
     return _USERNAME_ALLOWED.sub("", normalize_username(value))[:64]
 
 
-# --------------------------------------------------------------------------
 # Password hashing (admin accounts)
-# --------------------------------------------------------------------------
 
 PBKDF2_ITERATIONS = 200_000
 
@@ -112,9 +108,7 @@ def password_problem(password: str, username: str = "") -> str | None:
     return None
 
 
-# --------------------------------------------------------------------------
 # Signed tokens (session + CSRF)
-# --------------------------------------------------------------------------
 
 def _b64e(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
@@ -164,9 +158,7 @@ def csrf_ok(secret: bytes, sid: str, token: str | None) -> bool:
     return hmac.compare_digest(csrf_token(secret, sid), token.strip())
 
 
-# --------------------------------------------------------------------------
 # Rate limiting (in-process, single container)
-# --------------------------------------------------------------------------
 
 class RateLimiter:
     """Sliding-window limiter keyed by (bucket, key). Thread safe."""
@@ -267,9 +259,7 @@ class RateLimiter:
             return 0
 
 
-# --------------------------------------------------------------------------
 # Proxy awareness
-# --------------------------------------------------------------------------
 
 def parse_ip(value: str | None) -> ipaddress._BaseAddress | None:
     if not value:
