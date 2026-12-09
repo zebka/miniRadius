@@ -55,7 +55,10 @@ def table(headers: list[str], rows: list[list[Any]], empty: str = "موردی و
     head = "".join(f"<th>{esc(h)}</th>" for h in headers)
     body = []
     for row in rows:
-        cells = "".join(f"<td>{v if isinstance(v, Safe) else esc(v)}</td>" for v in row)
+        cells = "".join(
+            f'<td data-label="{esc(headers[i] if i < len(headers) else "")}">'
+            f"{v if isinstance(v, Safe) else esc(v)}</td>"
+            for i, v in enumerate(row))
         body.append(f"<tr>{cells}</tr>")
     return Safe(f'<div class="table-wrap"><table><thead><tr>{head}</tr></thead>'
                 f'<tbody>{"".join(body)}</tbody></table></div>')

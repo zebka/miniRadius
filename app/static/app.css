@@ -319,6 +319,40 @@ pre.log {
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .9rem; font-size: .9rem; }
 .kv dt { color: var(--muted); }
 
+/* Tablet / small laptop: icon rail instead of a squeezed sidebar. */
+@media (min-width: 761px) and (max-width: 1023px) {
+  .sb { width: 68px; padding-inline: .5rem; }
+  .sb .bt, .sb .tag, .sb .lbl {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip: rect(0 0 0 0); white-space: nowrap;
+  }
+  .sb .slink { justify-content: center; padding-inline: .2rem; }
+  .sb .sidebrand { justify-content: center; padding-inline: 0; }
+  .sb .colbtn { display: none; }
+}
+
+/* Phones: wide tables become labeled cards instead of sideways scrolling. */
+@media (max-width: 760px) {
+  .table-wrap { overflow: visible; border: 0; background: transparent; }
+  .table-wrap table, .table-wrap tbody, .table-wrap tr, .table-wrap td { display: block; width: 100%; }
+  .table-wrap thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip: rect(0 0 0 0); white-space: nowrap;
+  }
+  .table-wrap tr {
+    border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+    padding: .5rem .8rem; margin-bottom: .7rem;
+  }
+  .table-wrap td {
+    border-bottom: 0; padding: .35rem .1rem;
+    display: flex; justify-content: space-between; align-items: center; gap: 1rem;
+  }
+  .table-wrap td::before {
+    content: attr(data-label); color: var(--muted);
+    font-size: .78rem; font-weight: 700; white-space: nowrap;
+  }
+}
+
 @media (max-width: 640px) {
   th, td { padding: .45rem .5rem; }
 }
