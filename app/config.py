@@ -71,6 +71,7 @@ class Config:
     checkout_limit: int
     checkout_window: int
     radius_secret: str
+    nas_client_cidr: str
     require_ma: bool
     nas_ip: str
     coa_port: int
@@ -191,6 +192,7 @@ def load() -> Config:
         checkout_limit=_positive("CHECKOUT_RATE_LIMIT", _number("CHECKOUT_RATE_LIMIT", 10)),
         checkout_window=_positive("CHECKOUT_RATE_WINDOW", _number("CHECKOUT_RATE_WINDOW", 600)),
         radius_secret=_radius_secret(),
+        nas_client_cidr=_raw("NAS_CLIENT_CIDR", ""),
         require_ma=_flag("RADIUS_REQUIRE_MA", False),
         nas_ip=_raw("MIKROTIK_IP", "127.0.0.1"),
         coa_port=_number("COA_PORT", 3799),

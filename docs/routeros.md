@@ -268,7 +268,7 @@ From the router, after adding a test user in the admin panel:
 
 Expected: the client appears in `/ip hotspot active`, and the container log
 shows an Access-Accept in `radpostauth` (admin → Transactions/Audit, or
-`sqlite3 /data/radius.db 'select * from radpostauth order by id desc limit 5'`).
+`python3 -c "import sqlite3; print(sqlite3.connect('/data/radius.db').execute(\"SELECT username, reply FROM radpostauth ORDER BY id DESC LIMIT 5\").fetchall())"` inside the container).
 
 If the client never gets an address, the problem is DHCP/hotspot, not RADIUS.
 If the client gets an address but no login page, the hotspot server or the
@@ -283,7 +283,35 @@ Each router needs its own `/radius` entry and its own `NAS_CLIENT_CIDR` entry.
 per-router secrets, add additional `client` blocks to
 `freeradius/clients.conf` and rebuild the image.
 
-`MIKROTIK_IP` is a single address, because it is the destination for
-Disconnect-Requests. With several routers, either run one miniRadius instance
-per router or extend `app/radius.py` to look up the session's `nasipaddress`
-from `radacct` (the row already stores it).
+`MIKROTIK_IP` is the fallback CoA destination. For disconnects and CoA
+rate changes the worker first looks up the session's own `nasipaddress` in
+`radacct`, so with several routers each request goes to the NAS that owns
+the session; the configured address is used only when no open session row
+is found. `NAS_CLIENT_CIDR` accepts a comma-separated list: the entrypoint
+expands it into one FreeRADIUS `client` block per entry (same secret), so
+each router's source address is accepted. If you need per-router secrets,
+add additional `client` blocks to `freeradius/clients.conf` and rebuild.
+
+## 11. PPP and VPN services
+
+The same users, quotas and speed limits work for PPP-based services
+(PPTP, L2TP, SSTP, OpenVPN with username/password, PPPoE): add a second
+`/radius` entry `service=ppp` on the NAS (same address and secret), set
+`/ppp aaa set use-radius=yes interim-update=1m`, and give your PPP/VPN
+servers a profile with `use-radius=yes`. The admin panel's اتصال روتر
+(router connection) page generates all of this as one importable script,
+hotspot and PPP sections included.
+
+Authentication: PAP and CHAP work as on the hotspot; MS-CHAPv2 (required
+for encrypted PPTP/L2TP/SSTP) works because every user also stores an
+`NT-Password`, and the `mschap` module is enabled in the server site.
+Reply handling is shared: `Mikrotik-Rate-Limit` becomes a dynamic queue
+on the NAS, `Mikrotik-Total-Limit` caps volume, and the worker enforces
+exhaustion from accounting. When a payment, gift or cycle reset changes
+a connected user's limits, the worker first pushes the new rate with a
+CoA request (no disconnect); only if the NAS does not ACK it does the
+session get disconnected so the next login picks up the new limits.
+
+EAP-based services (IKEv2 EAP, WPA2-Enterprise/802.1X, OpenVPN with
+certificate auth) are **not** supported: miniRadius enables no EAP
+methods. Use those only behind a separate RADIUS server.

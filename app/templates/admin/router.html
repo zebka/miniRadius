@@ -1,0 +1,27 @@
+<h1>اتصال روتر میکروتیک</h1>
+
+<section class="card">
+  <h2>اسکریپت آمادهٔ RouterOS</h2>
+  <p>این اسکریپت تنظیمات سمت روتر را با مقادیر فعلی همین سرور می‌سازد: ورودی‌های RADIUS برای هات‌اسپات و PPP/VPN، پروفایل و سرور هات‌اسپات، وولد گاردن پورتال و درگاه پرداخت، پروفایل PPP و فایروال CoA. کافی است آن را دانلود و روی روتر import کنید.</p>
+  <dl class="kv">
+    <dt>آدرس روتر (NAS)</dt><dd class="mono" dir="ltr">{{nas_ip}}</dd>
+    <dt>پورت CoA</dt><dd>{{coa_port}}</dd>
+    <dt>نام پورتال</dt><dd class="mono" dir="ltr">{{portal_host}}</dd>
+    <dt>شبکهٔ مجاز NAS</dt><dd class="mono" dir="ltr">{{nas_cidr}}</dd>
+    <dt>نیازمند Message-Authenticator</dt><dd>{{require_ma}}</dd>
+  </dl>
+  <ol>
+    <li>قبل از import، خط مربوط به اینترفیس هات‌اسپات (`ether2`) را با اینترفیس LAN مهمان خودتان عوض کنید.</li>
+    <li>فایل را در Winbox به بخش Files روتر بکشید و در ترمینال بزنید: <code dir="ltr">/import file-name=routeros-miniradius.rsc</code></li>
+    <li>با یک کاربر آزمایشی از هات‌اسپات و در صورت نیاز از یک سرویس PPP/VPN وارد شوید و در گزارش (radpostauth) نتیجه را ببینید.</li>
+  </ol>
+  <form method="post" action="/admin/router/script">
+    <input type="hidden" name="_csrf" value="{{csrf}}">
+    <div class="field">
+      <label for="router_password">رمز ادمین (تأیید دانلود)</label>
+      <input id="router_password" type="password" name="password" required autocomplete="current-password">
+    </div>
+    <p class="notice notice-warn">اسکریپت شامل سکرت RADIUS است؛ مثل رمز نگهش دارید و بعد از import فایل را از روی روتر حذف کنید.</p>
+    <button class="btn" type="submit">دانلود اسکریپت RouterOS</button>
+  </form>
+</section>

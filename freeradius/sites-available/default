@@ -1,8 +1,11 @@
-# miniRadius FreeRADIUS site: hotspot CHAP + PAP against SQLite.
+# miniRadius FreeRADIUS site: hotspot CHAP + PAP and PPP/VPN MS-CHAP against
+# SQLite.
 #
 # Only the pieces the portal needs are enabled:
-#   authorize  -> load Cleartext-Password and Mikrotik-* reply items from SQL,
-#                 then let chap/pap pick the Auth-Type from the request.
+#   authorize  -> load Cleartext-Password (hotspot CHAP/PAP), NT-Password
+#                 (MS-CHAPv2 for PPP/VPN encryption) and Mikrotik-* reply
+#                 items from SQL; mschap/chap/pap then pick the Auth-Type
+#                 from the request attributes.
 #   accounting -> one row per session in radacct; the portal's triggers keep
 #                 subscribers.used_bytes in sync (they never touch the
 #                 network; the portal worker scans and sends CoA).
@@ -24,15 +27,20 @@ server default {
 	authorize {
 		preprocess
 
-		# Must run before chap/pap: both need Cleartext-Password to set the
-		# Auth-Type for a CHAP or PAP request.
+		# Must run before chap/pap/mschap: they need Cleartext-Password
+		# (and NT-Password for MS-CHAPv2) to set the Auth-Type.
 		-sql
 
+		mschap
 		chap
 		pap
 	}
 
 	authenticate {
+		Auth-Type MS-CHAP {
+			mschap
+		}
+
 		Auth-Type CHAP {
 			chap
 		}

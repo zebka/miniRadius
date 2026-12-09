@@ -36,8 +36,10 @@ COPY freeradius/mods-available/sql /etc/raddb/mods-available/sql
 COPY freeradius/mods-config/sql/main/sqlite/queries.conf /etc/raddb/mods-config/sql/main/sqlite/queries.conf
 COPY freeradius/sites-available/default /etc/raddb/sites-available/default
 
-# Enable SQL, disable EAP/inner-tunnel (miniRadius only does CHAP/PAP).
+# Enable SQL + MS-CHAP (PPP/VPN), disable EAP/inner-tunnel (miniRadius only
+# does PAP/CHAP/MS-CHAP against SQLite).
 RUN ln -sf ../mods-available/sql /etc/raddb/mods-enabled/sql \
+    && ln -sf ../mods-available/mschap /etc/raddb/mods-enabled/mschap \
     && rm -f /etc/raddb/sites-enabled/inner-tunnel \
     && chmod 640 /etc/raddb/clients.conf /etc/raddb/mods-available/sql
 

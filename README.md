@@ -37,7 +37,12 @@ and coupon expiry use a pure-Python Jalali calendar in `Asia/Tehran`.
 **RADIUS**
 
 - Hotspot `http-chap` (CHAP-MD5, plaintext `Cleartext-Password` in `radcheck`)
-  and `http-pap` login — no EAP, no inner-tunnel, no certificates.
+  and `http-pap` login — no EAP, no inner-tunnel, no certificates. The same
+  accounts work for MikroTik PPP/VPN services (PPTP, L2TP, SSTP, PPPoE):
+  every password also stores an `NT-Password`, so MS-CHAPv2 encryption works,
+  and the admin panel's اتصال روتر page generates a ready-to-import RouterOS
+  script (hotspot + PPP sections, walled garden, CoA firewall) from the
+  live configuration.
 - `Mikrotik-Rate-Limit`, `Mikrotik-Total-Limit` plus
   `Mikrotik-Total-Limit-Gigawords` (exact 64-bit quota above 4 GiB) and
   `Port-Limit` in every Access-Accept.
@@ -45,6 +50,11 @@ and coupon expiry use a pure-Python Jalali calendar in `Asia/Tehran`.
   sessions can be archived without changing anyone's counter.
 - Automatic kick: a 30–60 s background thread scans open sessions, enqueues one
   CoA `Disconnect-Request` per violation and sends it with `radclient`.
+  Credit-driven kicks (payment, gift, cycle reset) first push the new speed
+  with a CoA `Mikrotik-Rate-Limit` change so the session stays up, and fall
+  back to disconnect only when the NAS does not ACK it. Both are addressed
+  to the session's own NAS (`nasipaddress` from accounting), so multiple
+  routers share one server correctly.
   Accounting triggers only update the counter — FreeRADIUS never calls `radclient`
   via `rlm_exec` and never blocks on the network. The same thread re-verifies
   stuck ZarinPal transactions 2–20 minutes after checkout.

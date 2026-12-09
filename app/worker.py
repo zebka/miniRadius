@@ -64,6 +64,43 @@ def heartbeat(conn, stats: dict | None = None) -> None:
 
 # -------------------------------------------------------------------- kicks
 _POLICY_KICK_REASONS = {"disabled", "quota-exhausted", "emergency-expired"}
+# Credit-driven kicks first try a CoA rate push (the session stays up with
+# its new speed, like User Manager plan changes); only a NAK/timeout falls
+# back to a full disconnect so the new limits still take effect.
+_SOFT_KICK_REASONS = {"payment-credit", "quota-credit", "cycle-reset"}
+
+
+def _kick_target_ip(conn, row, cfg) -> str:
+    """The NAS that owns this session, from accounting; cfg fallback.
+
+    With several routers a disconnect sent to the configured default NAS
+    finds no such session and is ignored, so the session's own
+    nasipaddress is the only correct CoA destination.
+    """
+    if row["acctsessionid"]:
+        sess = db.q1(conn,
+                     "SELECT nasipaddress FROM radacct"
+                     " WHERE username = ? AND acctsessionid = ? AND acctstoptime IS NULL"
+                     " ORDER BY radacctid DESC LIMIT 1",
+                     (row["username"], row["acctsessionid"]))
+        if sess is not None and sess["nasipaddress"]:
+            return sess["nasipaddress"]
+    sess = db.q1(conn,
+                 "SELECT nasipaddress FROM radacct"
+                 " WHERE username = ? AND acctstoptime IS NULL"
+                 " ORDER BY radacctid DESC LIMIT 1",
+                 (row["username"],))
+    if sess is not None and sess["nasipaddress"]:
+        return sess["nasipaddress"]
+    return cfg.nas_ip
+
+
+def _current_rate_limit(conn, username: str) -> str:
+    row = db.q1(conn,
+                "SELECT value FROM v_radius_reply"
+                " WHERE username = ? AND attribute = 'Mikrotik-Rate-Limit'",
+                (username,))
+    return row["value"] if row is not None else ""
 
 
 def _kick_still_needed(conn, row) -> bool:
@@ -114,7 +151,28 @@ def process_kicks(cfg, conn, limit: int = 20) -> int:
             log.info("kick %s voided (no longer needed, reason=%s)",
                      row["username"], row["reason"])
             continue
-        result = radius.send_disconnect(cfg, row["username"], row["acctsessionid"] or "")
+        target_ip = _kick_target_ip(conn, row, cfg)
+        if row["reason"] in _SOFT_KICK_REASONS:
+            rate = _current_rate_limit(conn, row["username"])
+            if rate:
+                coa = radius.send_coa_rate(cfg, row["username"],
+                                           row["acctsessionid"] or "", rate,
+                                           nas_ip=target_ip)
+                if coa.ok:
+                    attempts = int(row["attempts"]) + 1
+                    conn.execute(
+                        """UPDATE kicks SET attempts = ?, done = 1, state = 'coa-rate',
+                               last_error = ?, last_attempt_at = datetime('now'),
+                               finished_at = datetime('now') WHERE id = ?""",
+                        (attempts, coa.detail[:300], row["id"]))
+                    handled += 1
+                    log.info("kick %s coa-rate applied rate=%s target=%s (%s)",
+                             row["username"], rate, target_ip, coa.detail[:80])
+                    continue
+                log.info("kick %s coa-rate to %s not acked (%s); falling back to disconnect",
+                         row["username"], target_ip, coa.detail[:120])
+        result = radius.send_disconnect(cfg, row["username"], row["acctsessionid"] or "",
+                                        nas_ip=target_ip)
         attempts = int(row["attempts"]) + 1
         if result.ok:
             state, done = "acked", 1

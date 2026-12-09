@@ -312,7 +312,7 @@ CREATE TABLE IF NOT EXISTS kicks (
     -- state is the state machine; done is the open/closed flag used by the
     -- supervisor loop (1 == pending/sent/acked/failed/expired terminal).
     state         TEXT    NOT NULL DEFAULT 'pending'
-                  CHECK (state IN ('pending','sent','acked','failed','expired','void')),
+                  CHECK (state IN ('pending','sent','acked','failed','expired','void','coa-rate')),
     done          INTEGER NOT NULL DEFAULT 0,
     attempts      INTEGER NOT NULL DEFAULT 0,
     last_error    TEXT    NOT NULL DEFAULT '',
@@ -370,6 +370,12 @@ FROM (
     SELECT username, 'Cleartext-Password' AS attribute, ':=' AS op, value
       FROM radcheck
      WHERE attribute = 'Cleartext-Password'
+    UNION ALL
+    -- NT-Password lets PPP/VPN services run MS-CHAPv2 (encrypted PPP);
+    -- hotspot CHAP/PAP ignore it and keep using the cleartext row above.
+    SELECT username, 'NT-Password' AS attribute, ':=' AS op, value
+      FROM radcheck
+     WHERE attribute = 'NT-Password'
     UNION ALL
     SELECT s.username, 'Auth-Type', ':=', 'Reject'
       FROM subscribers s
@@ -579,6 +585,29 @@ def _dedupe_radacct(conn: sqlite3.Connection) -> None:
                          (row["radacctid"],))
 
 
+def _backfill_nt_passwords(conn: sqlite3.Connection) -> None:
+    """Give every existing cleartext credential its NT-Password row so
+    MS-CHAPv2 (PPP/VPN) works for accounts created before NT storage."""
+    from .radius import nt_password
+
+    rows = conn.execute(
+        "SELECT DISTINCT username, value FROM radcheck"
+        " WHERE attribute = 'Cleartext-Password'").fetchall()
+    missing = []
+    for row in rows:
+        exists = conn.execute(
+            "SELECT 1 FROM radcheck WHERE username = ? AND attribute = 'NT-Password'",
+            (row["username"],)).fetchone()
+        if exists is None:
+            missing.append((row["username"], nt_password(row["value"])))
+    if not missing:
+        return
+    with transaction(conn):
+        conn.executemany(
+            "INSERT INTO radcheck (username, attribute, op, value)"
+            " VALUES (?, 'NT-Password', ':=', ?)", missing)
+
+
 def init_db(db_path: str, default_group: str = "default",
             default_monthly_bytes: int = 0, default_rate_limit: str = "5M/5M",
             cycle_days: int = 30) -> None:
@@ -657,7 +686,8 @@ def init_db(db_path: str, default_group: str = "default",
         kicks_row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'kicks'"
         ).fetchone()
-        if kicks_row is not None and "'void'" not in (kicks_row[0] or ""):
+        if kicks_row is not None and ("'void'" not in (kicks_row[0] or "")
+                                      or "'coa-rate'" not in (kicks_row[0] or "")):
             conn.execute("ALTER TABLE kicks RENAME TO kicks_old")
             conn.execute(
                 """CREATE TABLE kicks (
@@ -666,7 +696,7 @@ def init_db(db_path: str, default_group: str = "default",
                     acctsessionid TEXT    NOT NULL DEFAULT '',
                     reason        TEXT    NOT NULL DEFAULT 'quota',
                     state         TEXT    NOT NULL DEFAULT 'pending'
-                                  CHECK (state IN ('pending','sent','acked','failed','expired','void')),
+                                  CHECK (state IN ('pending','sent','acked','failed','expired','void','coa-rate')),
                     done          INTEGER NOT NULL DEFAULT 0,
                     attempts      INTEGER NOT NULL DEFAULT 0,
                     last_error    TEXT    NOT NULL DEFAULT '',
@@ -684,6 +714,7 @@ def init_db(db_path: str, default_group: str = "default",
             conn.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_kicks_live "
                 "ON kicks(username) WHERE done = 0")
+        _backfill_nt_passwords(conn)
 
         with transaction(conn):
             conn.execute(
@@ -746,10 +777,17 @@ def password_hash(conn: sqlite3.Connection, username: str) -> str | None:
 
 
 def set_password(conn: sqlite3.Connection, username: str, password: str) -> None:
+    from .radius import nt_password
+
     conn.execute("DELETE FROM radcheck WHERE username = ? AND attribute = 'Cleartext-Password'", (username,))
     conn.execute(
         "INSERT INTO radcheck (username, attribute, op, value) VALUES (?, 'Cleartext-Password', ':=', ?)",
         (username, password),
+    )
+    conn.execute("DELETE FROM radcheck WHERE username = ? AND attribute = 'NT-Password'", (username,))
+    conn.execute(
+        "INSERT INTO radcheck (username, attribute, op, value) VALUES (?, 'NT-Password', ':=', ?)",
+        (username, nt_password(password)),
     )
 
 

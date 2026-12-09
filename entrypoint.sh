@@ -74,27 +74,30 @@ chmod 750 "$DATA_DIR"
 chmod 700 "$BACKUP_DIR"
 
 # --- render the FreeRADIUS templates -------------------------------------
+# One client block per NAS_CLIENT_CIDR entry (several routers, one secret).
 DB_PATH="$DB_PATH" RADIUS_SECRET="$RADIUS_SECRET" NAS_CLIENT_CIDR="$NAS_CLIENT_CIDR" \
 RADIUS_REQUIRE_MA="$RADIUS_REQUIRE_MA" \
 python3 - <<'PY'
 import os
 import pathlib
+import sys
+
+sys.path.insert(0, "/opt/miniradius")
+from app.frclients import render_clients_config, render_sql_config
 
 raddb = pathlib.Path("/etc/raddb")
-mapping = {
-    "__DB_PATH__": os.environ["DB_PATH"],
-    "__RADIUS_SECRET__": os.environ["RADIUS_SECRET"],
-    "__NAS_CIDR__": os.environ["NAS_CLIENT_CIDR"],
-    "__RADIUS_REQUIRE_MA__": os.environ["RADIUS_REQUIRE_MA"],
-}
-for relative in ("clients.conf", "mods-available/sql"):
-    path = raddb / relative
-    text = path.read_text(encoding="utf-8")
-    for token, value in mapping.items():
-        text = text.replace(token, value)
-    if any(token in text for token in mapping):
-        raise SystemExit(f"unrendered placeholder left in {path}")
-    path.write_text(text, encoding="utf-8")
+cidrs = [c.strip() for c in os.environ["NAS_CLIENT_CIDR"].split(",") if c.strip()]
+clients_path = raddb / "clients.conf"
+clients_path.write_text(
+    render_clients_config(clients_path.read_text(encoding="utf-8"),
+                          os.environ["RADIUS_SECRET"], cidrs,
+                          os.environ["RADIUS_REQUIRE_MA"]),
+    encoding="utf-8")
+sql_path = raddb / "mods-available/sql"
+sql_path.write_text(
+    render_sql_config(sql_path.read_text(encoding="utf-8"),
+                      os.environ["DB_PATH"], os.environ["RADIUS_SECRET"]),
+    encoding="utf-8")
 PY
 
 chown root:radius /etc/raddb/clients.conf /etc/raddb/mods-available/sql

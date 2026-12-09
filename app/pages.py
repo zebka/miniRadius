@@ -100,6 +100,8 @@ _ICONS = {
              'M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'),
     "logout": ('<path d="M10 4H6.5A1.5 1.5 0 0 0 5 5.5v13A1.5 1.5 0 0 0 6.5 20H10"/>'
                '<path d="M15 8l4 4-4 4M19 12H9.5"/>'),
+    "plug": ('<path d="M9 3v5M15 3v5M7 8h10v3.5a5 5 0 0 1-10 0z"/>'
+             '<path d="M12 16.5V21"/>'),
 }
 
 
@@ -167,6 +169,7 @@ def admin_nav(admin, csrf: str, active: str = "") -> str:
         ("/admin/tickets", "chat", "پیام‌ها", "tickets"),
         ("/admin/audit", "chart", "گزارش", "audit"),
         ("/admin/backup", "db", "پشتیبان", "backup"),
+        ("/admin/router", "plug", "اتصال روتر", "router"),
         ("/admin/settings", "gear", "تنظیمات", "settings"),
     ]
     links = "".join(_slink(href, icon, label, key == active)

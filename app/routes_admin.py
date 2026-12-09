@@ -9,10 +9,10 @@ import re
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
-from . import (db, emergency, fmt, jalali, pages, payments, radius, session,
-               tickets, users, vouchers, web, worker)
+from . import (db, emergency, fmt, jalali, pages, payments, radius, routeros,
+               session, tickets, users, vouchers, web, worker)
 from .render import Safe, esc, options, render, table
 from .security import (normalize_code, normalize_text, parse_ip, password_problem,
                        safe_next, in_cidrs, verify_password)
@@ -68,6 +68,8 @@ def build_router() -> web.Router:
     router.add("GET", r"/admin/backup", backup_page)
     router.add("POST", r"/admin/backup", backup_create)
     router.add("POST", r"/admin/backup/restore", backup_restore)
+    router.add("GET", r"/admin/router", router_page)
+    router.add("POST", r"/admin/router/script", router_script)
     router.add("POST", r"/admin/backup/reauth", backup_reauth)
     router.add("GET", r"/admin/backup/download/(?P<name>[A-Za-z0-9._-]+)", backup_download)
 
@@ -1033,6 +1035,50 @@ def backup_restore(req, app):
     if problem:
         return pages.redirect_with("/admin/backup", problem, ok=False, cfg=app.cfg)
     return pages.redirect_with("/admin/backup", "بازیابی انجام شد.", cfg=app.cfg)
+
+
+def router_page(req, app):
+    conn = app.conn
+    payload, admin = session.require_admin(app.cfg, req, conn)
+    portal_host = urlparse(app.cfg.public_base_url).hostname or "-"
+    content = render("admin/router.html",
+                     csrf=session.csrf_for(app.cfg, payload),
+                     nas_ip=esc(app.cfg.nas_ip),
+                     coa_port=fmt.fa_digits(app.cfg.coa_port),
+                     portal_host=esc(portal_host),
+                     nas_cidr=esc(app.cfg.nas_client_cidr or "تنظیم نشده است"),
+                     require_ma="بله" if app.cfg.require_ma else "خیر")
+    return _page(req, app, "اتصال روتر", content, "router", payload, admin)
+
+
+def router_script(req, app):
+    """Download the generated RouterOS import script (fresh password required,
+    because the script contains the RADIUS shared secret)."""
+    conn = app.conn
+    payload, admin = session.require_admin(app.cfg, req, conn)
+    session.check_csrf(app.cfg, req, payload)
+    wait = _reauth_reserve(app, req, admin)
+    if wait:
+        with db.transaction(conn):
+            db.add_audit(conn, admin["username"], "router.script.denied", "",
+                         {"reason": "locked"}, req.client_ip, result="denied")
+        return pages.redirect_with(
+            "/admin/router",
+            f"تأیید رمز موقتاً قفل شده است. {fmt.fa_digits(wait)} ثانیه دیگر دوباره تلاش کنید.",
+            ok=False, cfg=app.cfg)
+    if not verify_password(normalize_text(req.get("password")), admin["password_hash"]):
+        with db.transaction(conn):
+            db.add_audit(conn, admin["username"], "router.script.denied", "",
+                         {"reason": "bad-password"}, req.client_ip, result="denied")
+        return pages.redirect_with("/admin/router", "رمز ادمین درست نیست؛ اسکریپت دانلود نشد.",
+                                   ok=False, cfg=app.cfg)
+    _reauth_refund(app, req, admin)
+    with db.transaction(conn):
+        db.add_audit(conn, admin["username"], "router.script.download", "",
+                     None, req.client_ip)
+    script = routeros.build_routeros_script(app.cfg)
+    return web.file_response(script.encode("utf-8"), "routeros-miniradius.rsc",
+                             "text/plain; charset=utf-8")
 
 
 # ------------------------------------------------------------------- settings
