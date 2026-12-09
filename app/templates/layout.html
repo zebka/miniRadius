@@ -8,12 +8,23 @@
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body id="{{body_id}}">
+<div class="shell" id="shell">
   {{nav}}
-  <main class="container">
-    {{flash}}
-    {{content}}
-  </main>
-  <footer class="footer">miniRadius · سامانه مدیریت اینترنت</footer>
-  <script src="/static/app.js" defer></script>
+  <div class="maincol">
+    <div class="mbar">
+      <span class="mb-brand">miniRadius</span>
+      <button type="button" id="menuBtn" aria-expanded="false" aria-controls="sidebar">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>منو
+      </button>
+    </div>
+    <main class="container">
+      {{flash}}
+      {{content}}
+    </main>
+    <footer class="footer">miniRadius · سامانه مدیریت اینترنت</footer>
+  </div>
+  <div class="bd" id="bd"></div>
+</div>
+<script src="/static/app.js" defer></script>
 </body>
 </html>

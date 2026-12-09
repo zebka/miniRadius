@@ -244,5 +244,34 @@ class ArchiveRetentionTest(unittest.TestCase):
         self.assertEqual(sids, ["recent"])
 
 
+class SidebarShellTest(unittest.TestCase):
+    def test_admin_pages_use_sidebar_login_is_plain(self):
+        cfg = make_cfg()
+        app = make_app(cfg, gateway=FakeGateway())
+        login_page = app.dispatch(make_request("GET", "/admin/login"))
+        self.assertEqual(login_page.status, 200)
+        self.assertNotIn(b'id="sidebar"', login_page.body)
+
+        resp = app.dispatch(make_request(
+            "POST", "/admin/login",
+            form={"username": "admin", "password": "AdminPass123"}))
+        self.assertEqual(resp.status, 303)
+        page = app.dispatch(make_request(
+            "GET", "/admin", cookies=cookies_from(resp)))
+        self.assertEqual(page.status, 200)
+        self.assertIn(b'id="sidebar"', page.body)
+        self.assertIn(b'id="colBtn"', page.body)
+        self.assertIn(b'class="ic chev"', page.body)
+        self.assertIn(b'/admin/backup', page.body)
+
+    def test_dastkhat_webfonts_are_served(self):
+        app = make_app(make_cfg(), gateway=FakeGateway())
+        for name in ("Dastkhat-Variable.woff2", "DastkhatFaNum-Variable.woff2"):
+            resp = app.dispatch(make_request("GET", f"/static/fonts/{name}"))
+            self.assertEqual(resp.status, 200, name)
+            self.assertEqual(resp.content_type, "font/woff2", name)
+            self.assertGreater(len(resp.body), 100 * 1024, name)
+
+
 if __name__ == "__main__":
     unittest.main()

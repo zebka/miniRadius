@@ -38,4 +38,49 @@
   document.querySelectorAll("form[data-autosubmit] select").forEach(function (select) {
     select.addEventListener("change", function () { select.form.requestSubmit(); });
   });
+
+  // Sidebar: desktop collapse (persisted) + mobile drawer.
+  var shell = document.getElementById("shell");
+  var colBtn = document.getElementById("colBtn");
+  var colLbl = document.getElementById("colLbl");
+  function setCollapsed(collapsed, save) {
+    shell.classList.toggle("col", collapsed);
+    if (colBtn) {
+      colBtn.setAttribute("aria-expanded", String(!collapsed));
+      colBtn.setAttribute("aria-label", collapsed ? "باز کردن منو" : "جمع کردن منو");
+    }
+    if (colLbl) colLbl.textContent = collapsed ? "بازکردن منو" : "جمع‌کردن منو";
+    if (save) {
+      try { window.localStorage.setItem("mr-nav", collapsed ? "col" : "open"); } catch (e) {}
+    }
+  }
+  if (shell && colBtn) {
+    var saved = null;
+    try { saved = window.localStorage.getItem("mr-nav"); } catch (e) {}
+    if (saved === "col") setCollapsed(true, false);
+    colBtn.addEventListener("click", function () {
+      setCollapsed(!shell.classList.contains("col"), true);
+    });
+  }
+  var menuBtn = document.getElementById("menuBtn");
+  var backdrop = document.getElementById("bd");
+  function closeDrawer() {
+    shell.classList.remove("open");
+    if (menuBtn) menuBtn.setAttribute("aria-expanded", "false");
+  }
+  if (shell && menuBtn) {
+    menuBtn.addEventListener("click", function () {
+      shell.classList.add("open");
+      menuBtn.setAttribute("aria-expanded", "true");
+      var active = shell.querySelector(".slink.on") || shell.querySelector(".slink");
+      if (active) active.focus();
+    });
+    if (backdrop) backdrop.addEventListener("click", closeDrawer);
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && shell.classList.contains("open")) {
+        closeDrawer();
+        menuBtn.focus();
+      }
+    });
+  }
 })();

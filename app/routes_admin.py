@@ -110,7 +110,7 @@ def _tx_table(rows) -> Safe:
             esc(t["username"]),
             esc(t["package_name"]),
             fmt.human_bytes(t["bytes"]),
-            f'{fmt.money(t["amount_irr"])}',
+            Safe(f'<span class="num">{esc(fmt.money(t["amount_irr"]))}</span>'),
             Safe(f'<span class="badge badge-{tone}">{esc(fmt.status_fa(t["status"]))}</span>'),
             esc(t["ref_id"] or "-"),
         ])
@@ -747,7 +747,7 @@ def transactions_page(req, app):
                 "pending": "warn", "awaiting_payment": "warn", "duplicate": "warn"}.get(t["status"], "neutral")
         data.append([
             fmt.fa_date(t["created_at"]), esc(t["username"]), esc(t["package_name"]),
-            fmt.human_bytes(t["bytes"]), fmt.money(t["amount_irr"]),
+            fmt.human_bytes(t["bytes"]), Safe(f'<span class="num">{esc(fmt.money(t["amount_irr"]))}</span>'),
             Safe(f'<span class="badge badge-{tone}">{esc(fmt.status_fa(t["status"]))}</span>'),
             esc(t["ref_id"] or "-"), Safe(actions),
         ])

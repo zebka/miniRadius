@@ -306,6 +306,12 @@ class App:
         if not target.is_file():
             raise HTTPError(404, "not found")
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if target.name.endswith(".woff2"):
+            ctype = "font/woff2"
+        elif target.name.endswith(".woff"):
+            ctype = "font/woff"
+        elif target.name.endswith(".ttf"):
+            ctype = "font/ttf"
         return Response(body=target.read_bytes(), content_type=f"{ctype}; charset=utf-8" if ctype.startswith("text/") or ctype.endswith("javascript") or ctype == "image/svg+xml" else ctype,
                         headers=[("Cache-Control", "public, max-age=3600")])
 

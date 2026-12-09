@@ -56,58 +56,122 @@ def flash_from(req, cfg=None) -> str:
 
 def layout(title: str, content: str, nav: str = "", flash: str = "",
            body_id: str = "") -> str:
-    return render("layout.html", title=esc(title), nav=nav, content=content,
+    # Authenticated pages get the sidebar shell; bare pages (login, errors)
+    # render in the plain centered layout without an empty sidebar column.
+    template = "layout.html" if nav else "layout_plain.html"
+    return render(template, title=esc(title), nav=nav, content=content,
                   flash=flash, body_id=esc(body_id))
 
 
+def _svg(paths: str, cls: str = "ic") -> str:
+    return (f'<svg class="{cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            f'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" '
+            f'aria-hidden="true">{paths}</svg>')
+
+
+# Inline SVG icons, drawn for each destination (no icon font, no emoji):
+# percent for discount codes, exchange arrows for transactions, a database
+# cylinder for backups. The logo mark (square with a diamond dot) echoes the
+# geometric-dot identity of the Dastkhat typeface.
+_ICONS = {
+    "dash": ('<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/>'
+             '<rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/>'
+             '<rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/>'
+             '<rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>'),
+    "users": ('<circle cx="9" cy="8" r="3.2"/>'
+              '<path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/>'
+              '<path d="M16 5.4a3.2 3.2 0 0 1 0 5.7M17.6 14.9c1.6.7 2.6 2 2.9 4.1"/>'),
+    "groups": ('<path d="M12 3l9 4.5-9 4.5-9-4.5z"/>'
+               '<path d="M3.5 12.3L12 16.5l8.5-4.2"/>'
+               '<path d="M3.5 16.8L12 21l8.5-4.2"/>'),
+    "box": ('<path d="M12 3l8 4v10l-8 4-8-4V7z"/><path d="M4 7l8 4 8-4"/>'
+            '<path d="M12 11v10"/>'),
+    "percent": ('<circle cx="9" cy="9" r="2.6"/><path d="M7.8 16.2L16.2 7.8"/>'
+                '<circle cx="15" cy="15" r="2.6"/>'),
+    "exchange": ('<path d="M4 7h13M14 4l3 3-3 3M20 17H7M10 14l-3 3 3 3"/>'),
+    "chat": ('<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v8'
+             'A1.5 1.5 0 0 1 18.5 15H9l-5 4z"/>'),
+    "chart": '<path d="M5 20v-8M10 20V5M15 20v-5M20 20V8M3 20h18"/>',
+    "db": ('<ellipse cx="12" cy="5.5" rx="7" ry="2.8"/>'
+           '<path d="M5 5.5v13c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8v-13"/>'
+           '<path d="M5 12c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8"/>'),
+    "gear": ('<circle cx="12" cy="12" r="3.2"/>'
+             '<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1'
+             'M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'),
+    "logout": ('<path d="M10 4H6.5A1.5 1.5 0 0 0 5 5.5v13A1.5 1.5 0 0 0 6.5 20H10"/>'
+               '<path d="M15 8l4 4-4 4M19 12H9.5"/>'),
+}
+
+
+def _logo_svg() -> str:
+    return ('<svg class="ic logo" viewBox="0 0 24 24" aria-hidden="true">'
+            '<rect x="3" y="5" width="18" height="14" rx="3" fill="none" '
+            'stroke="currentColor" stroke-width="1.7"/>'
+            '<path d="M12 8.6l3.4 3.4-3.4 3.4L8.6 12z" fill="currentColor"/></svg>')
+
+
+def _slink(href: str, icon: str, label: str, active: bool = False) -> str:
+    cls = "slink on" if active else "slink"
+    current = ' aria-current="page"' if active else ""
+    return (f'<a class="{cls}" href="{esc(href)}" title="{esc(label)}"{current}>'
+            f'{_svg(_ICONS[icon])}<span class="lbl">{esc(label)}</span></a>')
+
+
 def _logout_form(csrf: str, action: str) -> str:
-    return (f'<form method="post" action="{action}" class="inline">'
+    return (f'<form method="post" action="{esc(action)}" class="inline">'
             f'<input type="hidden" name="_csrf" value="{esc(csrf)}">'
-            f'<button class="link" type="submit">خروج</button></form>')
+            f'<button type="submit" class="slink" title="خروج">'
+            f'{_svg(_ICONS["logout"])}<span class="lbl">خروج</span></button></form>')
 
 
-def _nav_links(items, active: str) -> str:
-    parts = []
-    for href, label, key in items:
-        cls = ' class="active"' if key == active else ""
-        parts.append(f'<a href="{href}"{cls}>{esc(label)}</a>')
-    return "".join(parts)
+def _sidebar(tag: str, links: str, csrf: str, logout_action: str,
+             username: str = "") -> str:
+    user_line = (f'<div class="lbl muted" style="padding:.3rem .6rem;font-size:.82rem"'
+                 f' dir="ltr">{esc(username)}</div>') if username else ""
+    tag_html = f'<span class="tag">{esc(tag)}</span>' if tag else ""
+    return ('<aside class="sb" id="sidebar" aria-label="ناوبری">'
+            f'<div class="sidebrand">{_logo_svg()}'
+            f'<span class="bt">miniRadius</span>{tag_html}</div>'
+            f'<nav class="snav" aria-label="بخش‌های سامانه">{links}</nav>'
+            '<div class="sidefoot">'
+            f'{user_line}{_logout_form(csrf, logout_action)}'
+            '<button type="button" class="colbtn" id="colBtn" aria-expanded="true" '
+            'aria-controls="sidebar" aria-label="جمع کردن منو">'
+            + _svg('<path d="M5 5l6 7-6 7M13 5l6 7-6 7"/>', "ic chev")
+            + '<span class="lbl" id="colLbl">جمع‌کردن منو</span></button>'
+            '</div></aside>')
 
 
 def student_nav(sub, csrf: str, active: str = "") -> str:
     items = [
-        ("/", "خانه", "home"),
-        ("/history", "تاریخچه", "history"),
-        ("/buy", "خرید حجم", "buy"),
-        ("/redeem", "کد هدیه", "redeem"),
-        ("/tickets", "پیام‌ها", "tickets"),
-        ("/password", "تغییر رمز", "password"),
+        ("/", "dash", "خانه", "home"),
+        ("/history", "chart", "تاریخچه", "history"),
+        ("/buy", "box", "خرید حجم", "buy"),
+        ("/redeem", "percent", "کد هدیه", "redeem"),
+        ("/tickets", "chat", "پیام‌ها", "tickets"),
+        ("/password", "gear", "تغییر رمز", "password"),
     ]
-    links = _nav_links(items, active)
-    return (f'<nav class="nav"><div class="brand">miniRadius</div>'
-            f'<div class="nav-links">{links}</div>'
-            f'<div class="nav-user"><span>{esc(sub["username"])}</span>'
-            f'{_logout_form(csrf, "/logout")}</div></nav>')
+    links = "".join(_slink(href, icon, label, key == active)
+                    for href, icon, label, key in items)
+    return _sidebar("", links, csrf, "/logout", sub["username"])
 
 
 def admin_nav(admin, csrf: str, active: str = "") -> str:
     items = [
-        ("/admin", "داشبورد", "home"),
-        ("/admin/users", "کاربران", "users"),
-        ("/admin/groups", "گروه‌ها", "groups"),
-        ("/admin/packages", "بسته‌ها", "packages"),
-        ("/admin/vouchers", "کدها", "vouchers"),
-        ("/admin/transactions", "تراکنش‌ها", "transactions"),
-        ("/admin/tickets", "پیام‌ها", "tickets"),
-        ("/admin/audit", "گزارش", "audit"),
-        ("/admin/backup", "پشتیبان", "backup"),
-        ("/admin/settings", "تنظیمات", "settings"),
+        ("/admin", "dash", "داشبورد", "home"),
+        ("/admin/users", "users", "کاربران", "users"),
+        ("/admin/groups", "groups", "گروه‌ها", "groups"),
+        ("/admin/packages", "box", "بسته‌ها", "packages"),
+        ("/admin/vouchers", "percent", "کدها", "vouchers"),
+        ("/admin/transactions", "exchange", "تراکنش‌ها", "transactions"),
+        ("/admin/tickets", "chat", "پیام‌ها", "tickets"),
+        ("/admin/audit", "chart", "گزارش", "audit"),
+        ("/admin/backup", "db", "پشتیبان", "backup"),
+        ("/admin/settings", "gear", "تنظیمات", "settings"),
     ]
-    links = _nav_links(items, active)
-    return (f'<nav class="nav nav-admin"><div class="brand">miniRadius <span class="tag">مدیریت</span></div>'
-            f'<div class="nav-links">{links}</div>'
-            f'<div class="nav-user"><span>{esc(admin["username"])}</span>'
-            f'{_logout_form(csrf, "/admin/logout")}</div></nav>')
+    links = "".join(_slink(href, icon, label, key == active)
+                    for href, icon, label, key in items)
+    return _sidebar("مدیریت", links, csrf, "/admin/logout", admin["username"])
 
 
 def usage_card(sub) -> str:

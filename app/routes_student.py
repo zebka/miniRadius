@@ -65,7 +65,7 @@ def _tx_table(rows) -> Safe:
             fmt.fa_date(t["created_at"]),
             t["package_name"],
             fmt.human_bytes(t["bytes"]),
-            esc(fmt.money_label(t["amount_irr"])),
+            Safe(f'<span class="num">{esc(fmt.money_label(t["amount_irr"]))}</span>'),
             Safe(f'<span class="badge badge-{tone}">{esc(fmt.status_fa(t["status"]))}</span>'),
             t["ref_id"] or "-",
         ])
