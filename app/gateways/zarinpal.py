@@ -53,7 +53,7 @@ class ZarinPalGateway:
                 return json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
             log.warning("zarinpal %s failed: %s", path, exc)
-            return {"errors": {"message": str(exc)}}
+            return {"errors": {"message": str(exc)}, "_transport_error": True}
 
     # --------------------------------------------------------------- public
     def request(self, amount_irr: int, description: str, callback_url: str,
@@ -67,6 +67,10 @@ class ZarinPalGateway:
         if mobile:
             payload["metadata"] = {"mobile": mobile}
         result = self._post(REQUEST_PATH, payload)
+        if result.get("_transport_error"):
+            return PaymentRequest(ok=False, code=0,
+                                  message=_error_message(result),
+                                  raw=result, transport_error=True)
         data = result.get("data") or {}
         code = int(data.get("code") or 0)
         if code == 100 and data.get("authority"):
@@ -82,6 +86,10 @@ class ZarinPalGateway:
                    "amount": max(1000, int(amount_irr)),
                    "authority": authority}
         result = self._post(VERIFY_PATH, payload)
+        if result.get("_transport_error"):
+            return PaymentVerify(ok=False, code=0,
+                                 message=_error_message(result),
+                                 raw=result, transport_error=True)
         data = result.get("data") or {}
         code = int(data.get("code") or 0)
         if code in (100, 101):

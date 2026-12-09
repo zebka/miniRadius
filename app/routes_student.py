@@ -150,13 +150,66 @@ def dashboard(req, app):
 
 
 def healthz(req, app):
+    """Liveness + readiness: DB readable, worker ticking, backup not stale.
+
+    A plain ``SELECT 1`` stayed green while the enforcement worker was
+    wedged (no CoA kicks, no payment reconciliation, no backups), so the
+    container reported healthy while over-quota users stayed online. The
+    worker stamps ``worker_status.last_tick`` every tick; twice the backup
+    interval without a backup is likewise reported unhealthy.
+    """
     conn = app.conn
+    cfg = app.cfg
+    checks: dict = {"service": "miniradius"}
+    ok = True
     try:
-        conn.execute("SELECT 1").fetchone()
-        db_ok = True
+        conn.execute("SELECT 1 FROM worker_status LIMIT 1").fetchone()
+        checks["db"] = True
     except Exception:
-        db_ok = False
-    return web.json_response({"ok": db_ok, "service": "miniradius"}, 200 if db_ok else 503)
+        checks["db"] = False
+        ok = False
+
+    try:
+        tick = db.q1(conn, "SELECT last_tick FROM worker_status WHERE name = 'kicker'")
+        parsed = fmt.parse_dt(tick["last_tick"]) if tick is not None else None
+        if parsed is None:
+            checks["worker"] = "no-tick-yet"
+            ok = False
+        else:
+            from datetime import datetime, timezone
+
+            age = (datetime.now(timezone.utc) - parsed).total_seconds()
+            checks["worker_age_seconds"] = int(age)
+            if age > max(120, cfg.worker_interval * 4):
+                checks["worker"] = "stale"
+                ok = False
+            else:
+                checks["worker"] = "ok"
+    except Exception:
+        checks["worker"] = "error"
+        ok = False
+
+    try:
+        last_backup = db.setting(conn, "last_backup", "")
+        parsed_backup = fmt.parse_dt(last_backup) if last_backup else None
+        if parsed_backup is not None and cfg.backup_interval > 0:
+            from datetime import datetime, timezone
+
+            age = (datetime.now(timezone.utc) - parsed_backup).total_seconds()
+            checks["backup_age_seconds"] = int(age)
+            if age > cfg.backup_interval * 2:
+                checks["backup"] = "stale"
+                ok = False
+            else:
+                checks["backup"] = "ok"
+        else:
+            checks["backup"] = "none-yet"
+    except Exception:
+        checks["backup"] = "error"
+        ok = False
+
+    checks["ok"] = ok
+    return web.json_response(checks, 200 if ok else 503)
 
 
 # ------------------------------------------------------------------------ login
@@ -284,7 +337,9 @@ def buy_submit(req, app):
         payments.mark_failed(conn, checkout.transaction_id, pr.message or "gateway error")
         log.warning("gateway request failed for %s: %s", sub["username"], pr.message)
         return buy_form(req, app, "ارتباط با درگاه پرداخت برقرار نشد. لطفاً دوباره تلاش کنید.")
-    payments.attach_authority(conn, checkout.transaction_id, pr.authority)
+    if not payments.attach_authority(conn, checkout.transaction_id, pr.authority):
+        log.error("could not attach authority for txn %s", checkout.transaction_id)
+        return buy_form(req, app, "خطا در ثبت تراکنش پرداخت؛ لطفاً دوباره تلاش کنید.")
     return web.redirect(pr.url, 303)
 
 
@@ -301,6 +356,8 @@ def payment_callback(req, app):
         return pages.redirect_with("/history", "پرداخت تأیید شد و حجم اضافه فعال شد.", ok=True)
     if outcome.kind == "already":
         return pages.redirect_with("/history", "این پرداخت قبلاً تأیید شده است.", ok=True)
+    if outcome.kind == "pending":
+        return pages.redirect_with("/buy", outcome.message or "پرداخت هنوز تأیید نشده است.", ok=False)
     if outcome.kind == "duplicate":
         return pages.redirect_with("/history", outcome.message, ok=False)
     if outcome.kind == "canceled":

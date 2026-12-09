@@ -27,10 +27,14 @@ def _flag(name: str, default: bool = False) -> bool:
 
 
 def _number(name: str, default: int) -> int:
+    raw = _raw(name, str(default))
     try:
-        return int(_raw(name, str(default)))
+        return int(raw)
     except ValueError:
-        return default
+        # Fail fast: a typo silently falling back to the default hid
+        # misconfiguration (and for ADMIN_ALLOWED_CIDRS-style settings a
+        # silent fallback can disable a security control entirely).
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from None
 
 
 def _cidrs(name: str) -> tuple[ipaddress._BaseNetwork, ...]:
@@ -45,7 +49,7 @@ def _cidrs(name: str) -> tuple[ipaddress._BaseNetwork, ...]:
         try:
             parsed.append(ipaddress.ip_network(chunk, strict=False))
         except ValueError:
-            continue
+            raise ValueError(f"{name} has an invalid CIDR entry: {chunk!r}") from None
     return tuple(parsed)
 
 
@@ -84,6 +88,7 @@ class Config:
     archive_days: int
     worker_interval: int
     max_upload_bytes: int
+    restore_max_upload_bytes: int
     xlsx_max_entries: int
     xlsx_max_decompressed: int
     xlsx_compression_ratio: int
@@ -114,7 +119,10 @@ def _load_secret(data_dir: Path) -> bytes:
     """Return a stable 32-byte key, creating it once with 0600 permissions."""
     env = _raw("SECRET_KEY")
     if env:
-        return env.encode("utf-8")
+        key = env.encode("utf-8")
+        if len(key) < 32:
+            raise ValueError("SECRET_KEY must be at least 32 bytes")
+        return key
     data_dir.mkdir(parents=True, exist_ok=True)
     key_file = data_dir / "secret.key"
     if key_file.exists():
@@ -128,6 +136,33 @@ def _load_secret(data_dir: Path) -> bytes:
     except OSError:
         pass
     return key
+
+
+# RADIUS_SECRET values that must never boot a server: well-known placeholders
+# shipped in examples, plus anything below the minimum length. The entrypoint
+# enforces the same rule for deployments that render FreeRADIUS config.
+KNOWN_RADIUS_SECRETS = {
+    "testing123", "change-me-to-a-long-random-string", "changeme",
+    "secret", "password", "12345678",
+}
+RADIUS_SECRET_MIN_LENGTH = 16
+
+
+def _radius_secret() -> str:
+    secret = _raw("RADIUS_SECRET", "")
+    if not secret:
+        raise ValueError("RADIUS_SECRET is required (generate one: openssl rand -hex 24)")
+    if secret in KNOWN_RADIUS_SECRETS or len(secret) < RADIUS_SECRET_MIN_LENGTH:
+        raise ValueError(
+            f"RADIUS_SECRET is a known placeholder or shorter than "
+            f"{RADIUS_SECRET_MIN_LENGTH} characters; refusing to start")
+    return secret
+
+
+def _positive(name: str, value: int) -> int:
+    if value <= 0:
+        raise ValueError(f"{name} must be positive, got {value}")
+    return value
 
 
 def load() -> Config:
@@ -151,11 +186,11 @@ def load() -> Config:
         admin_allowed_cidrs=_cidrs("ADMIN_ALLOWED_CIDRS"),
         session_ttl=_number("SESSION_TTL", 8 * 3600),
         admin_session_ttl=_number("ADMIN_SESSION_TTL", 2 * 3600),
-        login_limit=_number("LOGIN_RATE_LIMIT", 8),
-        login_window=_number("LOGIN_RATE_WINDOW", 300),
-        checkout_limit=_number("CHECKOUT_RATE_LIMIT", 10),
-        checkout_window=_number("CHECKOUT_RATE_WINDOW", 600),
-        radius_secret=_raw("RADIUS_SECRET", "testing123"),
+        login_limit=_positive("LOGIN_RATE_LIMIT", _number("LOGIN_RATE_LIMIT", 8)),
+        login_window=_positive("LOGIN_RATE_WINDOW", _number("LOGIN_RATE_WINDOW", 300)),
+        checkout_limit=_positive("CHECKOUT_RATE_LIMIT", _number("CHECKOUT_RATE_LIMIT", 10)),
+        checkout_window=_positive("CHECKOUT_RATE_WINDOW", _number("CHECKOUT_RATE_WINDOW", 600)),
+        radius_secret=_radius_secret(),
         require_ma=_flag("RADIUS_REQUIRE_MA", False),
         nas_ip=_raw("MIKROTIK_IP", "127.0.0.1"),
         coa_port=_number("COA_PORT", 3799),
@@ -174,6 +209,10 @@ def load() -> Config:
         # Enforcement cadence is deliberately bounded to 30-60 seconds.
         worker_interval=min(60, max(30, _number("WORKER_INTERVAL", 30))),
         max_upload_bytes=_number("MAX_UPLOAD_MB", 2) * 1024**2,
+        # Backup restore gets its own, much larger cap: a real radius.db
+        # outgrows the 2 MB import limit within weeks, and restore must work
+        # exactly when an operator needs it most.
+        restore_max_upload_bytes=max(1024**2, _number("RESTORE_MAX_UPLOAD_MB", 512) * 1024**2),
         xlsx_max_entries=_number("XLSX_MAX_ENTRIES", 200),
         xlsx_max_decompressed=_number("XLSX_MAX_DECOMPRESSED_MB", 32) * 1024**2,
         xlsx_compression_ratio=_number("XLSX_MAX_COMPRESSION_RATIO", 100),
@@ -185,5 +224,5 @@ def load() -> Config:
         emergency_bytes=max(0, _number("EMERGENCY_BYTES", 25 * 1024**2)),
         emergency_rate_limit=_raw("EMERGENCY_RATE_LIMIT", "1M/1M"),
         emergency_daily_limit=max(0, _number("EMERGENCY_DAILY_LIMIT", 2)),
-        default_password=_raw("DEFAULT_USER_PASSWORD", "changeme"),
+        default_password=_raw("DEFAULT_USER_PASSWORD", ""),
     )

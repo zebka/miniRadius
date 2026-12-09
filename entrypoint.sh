@@ -25,6 +25,37 @@ if [ -z "$RADIUS_SECRET" ]; then
 	exit 1
 fi
 
+# Refuse well-known placeholder secrets and anything under 16 characters:
+# the shared secret is the only thing authenticating RADIUS packets.
+case "$RADIUS_SECRET" in
+	testing123|change-me-to-a-long-random-string|changeme|secret|password|12345678)
+		echo "miniRadius: RADIUS_SECRET is a known placeholder; refusing to start" >&2
+		exit 1
+		;;
+esac
+if [ "${#RADIUS_SECRET}" -lt 16 ]; then
+	echo "miniRadius: RADIUS_SECRET must be at least 16 characters; refusing to start" >&2
+	exit 1
+fi
+
+# Fail fast on a malformed NAS_CLIENT_CIDR instead of crash-looping inside
+# radiusd with an opaque config error. One entry per router is enforced by
+# the config itself; every comma-separated entry must at least parse.
+NAS_CLIENT_CIDR="$NAS_CLIENT_CIDR" python3 - <<'PY'
+import ipaddress
+import os
+import sys
+
+for chunk in os.environ["NAS_CLIENT_CIDR"].split(","):
+    chunk = chunk.strip()
+    if not chunk:
+        sys.exit("miniRadius: empty entry in NAS_CLIENT_CIDR")
+    try:
+        ipaddress.ip_network(chunk, strict=False)
+    except ValueError:
+        sys.exit(f"miniRadius: invalid NAS_CLIENT_CIDR entry: {chunk}")
+PY
+
 mkdir -p "$DATA_DIR" "$BACKUP_DIR"
 chown -R radius:radius "$DATA_DIR"
 chmod 750 "$DATA_DIR"
@@ -49,7 +80,7 @@ for relative in ("clients.conf", "mods-available/sql"):
     text = path.read_text(encoding="utf-8")
     for token, value in mapping.items():
         text = text.replace(token, value)
-    if "__" in text and any(token in text for token in mapping):
+    if any(token in text for token in mapping):
         raise SystemExit(f"unrendered placeholder left in {path}")
     path.write_text(text, encoding="utf-8")
 PY

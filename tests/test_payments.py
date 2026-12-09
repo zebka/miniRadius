@@ -48,23 +48,37 @@ class PaymentFlowTest(unittest.TestCase):
         self.assertEqual(txn["status"], "paid")
         self.assertEqual(txn["ref_id"], "REF-1")
 
-    def test_code_101_never_credits(self):
+    def test_code_101_on_unpaid_row_credits_exactly_once(self):
+        # Reached only while the row is still unpaid (a committed credit
+        # short-circuits before the PSP call), so 101 must credit through the
+        # guarded transition — this is the crash-between-verify-and-commit
+        # rescue path. A second verify must not credit again.
         gateway = FakeGateway(verify_code=101)
         checkout, authority = self.make_pending(gateway)
         outcome = payments.verify_and_credit(self.conn, gateway, authority, "OK")
-        self.assertEqual(outcome.kind, "duplicate")
-        self.assertEqual(self.extra(), 0)
+        self.assertEqual(outcome.kind, "paid")
+        self.assertEqual(self.extra(), 5 * 1024**3)
         txn = db.q1(self.conn, "SELECT status FROM transactions WHERE id = ?", (checkout.transaction_id,))
-        self.assertEqual(txn["status"], "duplicate")
+        self.assertEqual(txn["status"], "paid")
+        again = payments.verify_and_credit(self.conn, gateway, authority, "OK")
+        self.assertEqual(again.kind, "already")
+        self.assertEqual(self.extra(), 5 * 1024**3)
+        self.assertEqual(gateway.verified, 1)
 
-    def test_gateway_failure_marks_failed(self):
+    def test_gateway_refusal_stays_pending_and_can_credit_later(self):
         gateway = FakeGateway(verify_code=500)
         checkout, authority = self.make_pending(gateway)
         outcome = payments.verify_and_credit(self.conn, gateway, authority, "OK")
-        self.assertEqual(outcome.kind, "failed")
+        self.assertEqual(outcome.kind, "pending")
         self.assertEqual(self.extra(), 0)
         txn = db.q1(self.conn, "SELECT status FROM transactions WHERE id = ?", (checkout.transaction_id,))
-        self.assertEqual(txn["status"], "failed")
+        self.assertEqual(txn["status"], "awaiting_payment")
+        # The user completes the payment afterwards: the same authority must
+        # still be creditable (previously this row was poisoned to failed).
+        gateway.verify_code = 100
+        paid = payments.verify_and_credit(self.conn, gateway, authority, "OK")
+        self.assertEqual(paid.kind, "paid")
+        self.assertEqual(self.extra(), 5 * 1024**3)
 
     def test_canceled_by_user(self):
         gateway = FakeGateway()

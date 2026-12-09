@@ -7,7 +7,8 @@ Security invariants enforced here:
 * verification and crediting happen inside one ``BEGIN IMMEDIATE`` transaction;
 * quota is credited only when the transaction row moves from a non-paid state
   to ``paid`` and exactly one row was updated;
-* ZarinPal code 101 (already verified) never credits anything.
+* ZarinPal code 101 on a still-unpaid row credits exactly once through the
+  same guarded transition; a paid row never reaches the PSP again.
 """
 
 from __future__ import annotations
@@ -20,6 +21,25 @@ from typing import Any
 from . import db, emergency, vouchers
 
 log = logging.getLogger("miniradius.payments")
+
+# A pending (not yet paid) checkout reserves its discount voucher for this
+# long. Without a reservation two parallel checkouts could both pass the
+# usage check and spend a single-use code twice; with it, the second
+# checkout is refused while the first is still payable at the PSP. After
+# the window the reservation lapses so an abandoned checkout cannot lock
+# the code forever.
+VOUCHER_RESERVATION_MINUTES = 30
+
+
+def _voucher_reservations(conn, voucher_id: int, username: str = "") -> int:
+    sql = ("SELECT COUNT(*) FROM transactions WHERE voucher_id = ? "
+           "AND status IN ('pending', 'awaiting_payment') "
+           "AND created_at >= datetime('now', ?)")
+    args: list = [voucher_id, f"-{VOUCHER_RESERVATION_MINUTES} minutes"]
+    if username:
+        sql += " AND username = ?"
+        args.append(username)
+    return int(db.scalar(conn, sql, tuple(args)))
 
 
 @dataclass(slots=True)
@@ -48,13 +68,13 @@ def _voucher_usable(conn, voucher, username: str, amount_irr: int) -> tuple[bool
         return False, "این کد غیرفعال است.", 0
     if vouchers.expired(voucher):
         return False, "این کد منقضی شده است.", 0
-    if voucher["max_uses"] and voucher["used_count"] >= voucher["max_uses"]:
+    if voucher["max_uses"] and voucher["used_count"] + _voucher_reservations(conn, voucher["id"]) >= voucher["max_uses"]:
         return False, "ظرفیت استفاده از این کد تکمیل شده است.", 0
     used = db.scalar(
         conn,
         "SELECT COUNT(*) FROM voucher_redemptions WHERE voucher_id = ? AND username = ?",
         (voucher["id"], username))
-    if used >= max(1, voucher["per_user_uses"]):
+    if used + _voucher_reservations(conn, voucher["id"], username) >= max(1, voucher["per_user_uses"]):
         return False, "شما قبلاً از این کد استفاده کرده‌اید.", 0
     discount = 0
     if voucher["discount_percent"]:
@@ -77,19 +97,24 @@ def prepare_checkout(conn, username: str, package_id: int, code: str = "",
     if sub is None:
         return Checkout(False, message="حساب کاربری یافت نشد.")
 
+    # The voucher check and the insert run inside one BEGIN IMMEDIATE so a
+    # parallel checkout cannot slip between the usage check and the pending
+    # transaction that reserves the code (see _voucher_reservations).
     price = int(package["price_irr"])
-    discount = 0
-    voucher = None
-    if code:
-        voucher = db.q1(conn, "SELECT * FROM vouchers WHERE code = ?", (code,))
-        ok, reason, discount = _voucher_usable(conn, voucher, username, price)
-        if not ok:
-            return Checkout(False, message=reason)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        discount = 0
+        voucher = None
+        if code:
+            voucher = db.q1(conn, "SELECT * FROM vouchers WHERE code = ?", (code,))
+            ok, reason, discount = _voucher_usable(conn, voucher, username, price)
+            if not ok:
+                conn.execute("ROLLBACK")
+                return Checkout(False, message=reason)
 
-    amount = max(0, price - discount)
-    free = amount < 1000  # below the PSP minimum -> treat as a free grant
+        amount = max(0, price - discount)
+        free = amount < 1000  # below the PSP minimum -> treat as a free grant
 
-    with db.transaction(conn):
         cur = conn.execute(
             """INSERT INTO transactions
                (username, package_id, package_name, bytes, amount_irr,
@@ -104,6 +129,13 @@ def prepare_checkout(conn, username: str, package_id: int, code: str = "",
         if free:
             _credit(conn, txn_id, username, int(package["bytes"]),
                     voucher["id"] if voucher else None)
+        conn.execute("COMMIT")
+    except BaseException:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
 
     return Checkout(True, transaction_id=txn_id, amount_irr=amount,
                     bytes=int(package["bytes"]), free=free,
@@ -133,52 +165,67 @@ class VerifyOutcome:
 
 
 def verify_and_credit(conn, gateway, authority: str, psp_status: str = "OK") -> VerifyOutcome:
-    """Idempotent verification. The whole decision is one write transaction."""
+    """Idempotently verify with the PSP and credit exactly once.
+
+    The PSP call happens *outside* any transaction: holding BEGIN IMMEDIATE
+    across a network round-trip would block FreeRADIUS accounting and every
+    other writer behind the 5 s busy timeout. Three outcomes leave the
+    transaction untouched instead of poisoning it:
+
+    * transport error — the PSP was never reached, nothing was decided;
+    * PSP refusal / not-yet-paid — the user may still complete the payment
+      (reconcile probes authorities from 120 s of age, often before the
+      user has paid), so the row stays payable;
+    * code 101 — "already verified" only reaches this branch while the row
+      is still unpaid (a committed credit short-circuits above), so it is
+      credited through the same guarded pending->paid transition. That is
+      what rescues a payment whose first verify committed at the PSP but
+      whose process died before COMMIT.
+    """
+    txn = db.q1(conn, "SELECT * FROM transactions WHERE authority = ?", (authority,))
+    if txn is None:
+        return VerifyOutcome("not_found", "تراکنش پیدا نشد.")
+    if txn["status"] == "paid":
+        return VerifyOutcome("already", "این تراکنش قبلاً تأیید شده است.", txn, 0)
+    if txn["status"] == "canceled":
+        return VerifyOutcome("canceled", "پرداخت توسط کاربر لغو شد.", txn)
+
+    if psp_status != "OK":
+        with db.transaction(conn):
+            conn.execute(
+                "UPDATE transactions SET status='canceled' "
+                "WHERE id=? AND status IN ('pending','awaiting_payment')",
+                (txn["id"],))
+        return VerifyOutcome("canceled", "پرداخت توسط کاربر لغو شد.", txn)
+
+    result = gateway.verify(authority, int(txn["amount_irr"]))
+    if getattr(result, "transport_error", False):
+        return VerifyOutcome("pending",
+                             "ارتباط با درگاه پرداخت برقرار نشد؛ کمی بعد دوباره تلاش کنید.",
+                             txn)
+    if not result.ok:
+        # Not paid (yet) or refused by the PSP. Never mark this failed: a
+        # later callback after the user actually pays must still credit.
+        return VerifyOutcome("pending",
+                             result.message or "پرداخت هنوز تأیید نشده است.",
+                             txn)
+
     conn.execute("BEGIN IMMEDIATE")
     try:
-        txn = db.q1(conn, "SELECT * FROM transactions WHERE authority = ?", (authority,))
-        if txn is None:
-            conn.execute("ROLLBACK")
-            return VerifyOutcome("not_found", "تراکنش پیدا نشد.")
-
-        if txn["status"] == "paid":
+        fresh = db.q1(conn, "SELECT * FROM transactions WHERE id = ?", (txn["id"],))
+        if fresh is None or fresh["status"] == "paid":
             conn.execute("ROLLBACK")
             return VerifyOutcome("already", "این تراکنش قبلاً تأیید شده است.", txn, 0)
-
-        if psp_status != "OK":
-            conn.execute(
-                "UPDATE transactions SET status='canceled' WHERE id=? AND status IN ('pending','awaiting_payment')",
-                (txn["id"],))
-            conn.execute("COMMIT")
-            return VerifyOutcome("canceled", "پرداخت توسط کاربر لغو شد.", txn)
-
-        result = gateway.verify(authority, int(txn["amount_irr"]))
-        if not result.ok:
-            conn.execute(
-                "UPDATE transactions SET status='failed', meta=? WHERE id=? AND status IN ('pending','awaiting_payment')",
-                (json.dumps({"verify": result.message[:300]}, ensure_ascii=False), txn["id"]))
-            conn.execute("COMMIT")
-            return VerifyOutcome("failed", result.message or "تأیید پرداخت ناموفق بود.", txn)
-
-        if result.already_verified:
-            # Code 101: the money was already credited by an earlier callback.
-            conn.execute(
-                "UPDATE transactions SET status='duplicate', ref_id=?, meta=? "
-                "WHERE id=? AND status IN ('pending','awaiting_payment')",
-                (result.ref_id,
-                 json.dumps({"note": "zarinpal code 101"}, ensure_ascii=False), txn["id"]))
-            conn.execute("COMMIT")
-            return VerifyOutcome("duplicate", "این پرداخت قبلاً ثبت شده است؛ حجم دوباره اضافه نشد.", txn)
-
         updated = conn.execute(
             "UPDATE transactions SET status='paid', ref_id=?, paid_at=?, meta=? "
-            "WHERE id=? AND status IN ('pending','awaiting_payment')",
+            "WHERE id=? AND status IN ('pending','awaiting_payment','failed','duplicate')",
             (result.ref_id, db.utc_now(),
-             json.dumps({"card_pan": result.card_pan}, ensure_ascii=False), txn["id"])).rowcount
-        if updated != 1:  # somebody else settled it between our SELECT and UPDATE
+             json.dumps({"card_pan": result.card_pan,
+                         "note": "code 101 credited" if result.already_verified else ""},
+                        ensure_ascii=False), txn["id"])).rowcount
+        if updated != 1:  # somebody else settled it between our read and UPDATE
             conn.execute("ROLLBACK")
-            return VerifyOutcome("already", "این تراکنش قبلاً تأیید شده است.", txn)
-
+            return VerifyOutcome("already", "این تراکنش قبلاً تأیید شده است.", txn, 0)
         credited = _credit(conn, txn["id"], txn["username"], int(txn["bytes"]),
                            txn["voucher_id"])
         conn.execute("COMMIT")
@@ -229,7 +276,7 @@ def reconcile_pending(conn, gateway, min_age: int = 120, max_age: int = 1200,
     Uses exactly the same BEGIN IMMEDIATE + code==100 path as the callback, so a
     dropped connection cannot cause a double credit or a missed purchase.
     """
-    stats = {"checked": 0, "paid": 0, "failed": 0}
+    stats = {"checked": 0, "paid": 0, "failed": 0, "pending": 0}
     if gateway is None:
         return stats
     rows = db.q(
@@ -250,6 +297,11 @@ def reconcile_pending(conn, gateway, min_age: int = 120, max_age: int = 1200,
             continue
         if outcome.kind == "paid":
             stats["paid"] += 1
+        elif outcome.kind == "pending":
+            # Unpaid yet, refused, or PSP unreachable: leave the row payable
+            # for the real callback instead of poisoning it (see
+            # verify_and_credit).
+            stats["pending"] += 1
         elif outcome.kind in ("failed", "canceled"):
             stats["failed"] += 1
     return stats

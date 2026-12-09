@@ -158,7 +158,7 @@ class EmergencyTest(unittest.TestCase):
         self.assertEqual(again.kind, "already")
         self.assertEqual(db.get_subscriber(self.conn, "ali")["extra_quota_bytes"], expected)
 
-    def test_code_101_never_credits(self):
+    def test_code_101_on_unpaid_row_credits(self):
         package_id = db.scalar(self.conn, "SELECT id FROM packages LIMIT 1", (), 0)
         if not package_id:
             self.conn.execute(
@@ -170,8 +170,8 @@ class EmergencyTest(unittest.TestCase):
         self.assertTrue(payments.attach_authority(
             self.conn, checkout.transaction_id, gateway.authority))
         outcome = payments.verify_and_credit(self.conn, gateway, gateway.authority, "OK")
-        self.assertEqual(outcome.kind, "duplicate")
-        self.assertEqual(db.get_subscriber(self.conn, "ali")["extra_quota_bytes"], 0)
+        self.assertEqual(outcome.kind, "paid")
+        self.assertEqual(db.get_subscriber(self.conn, "ali")["extra_quota_bytes"], 1024**3)
 
     def test_active_pass_uses_fixed_epoch_not_wall_clock_at_grant(self):
         self.exhaust()

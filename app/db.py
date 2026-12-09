@@ -521,7 +521,7 @@ def ex(conn: sqlite3.Connection, sql: str, args: Sequence[Any] = ()) -> int:
     return conn.execute(sql, tuple(args)).rowcount
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 EMERGENCY_DEFAULTS = {
     "emergency_seconds": "300",
@@ -529,6 +529,42 @@ EMERGENCY_DEFAULTS = {
     "emergency_rate_limit": "1M/1M",
     "emergency_daily_limit": "2",
 }
+
+
+def _dedupe_radacct(conn: sqlite3.Connection) -> None:
+    """Collapse duplicate radacct rows that share one acctuniqueid.
+
+    A retransmitted Accounting-Start after a radiusd restart used to insert a
+    second row for the same session, and every later interim update then fired
+    the accounting trigger once per row — double-counting the quota. Keep the
+    earliest row, subtract each duplicate's counters from the subscriber (the
+    trigger added exactly those bytes when the duplicate was updated), then
+    let init_db install the unique index that prevents recurrence.
+    """
+    rows = conn.execute(
+        """SELECT radacctid, username,
+                  COALESCE(acctinputgigawords, 0) * 4294967296
+                    + COALESCE(acctinputoctets, 0)
+                    + COALESCE(acctoutputgigawords, 0) * 4294967296
+                    + COALESCE(acctoutputoctets, 0) AS total_bytes
+             FROM radacct
+            WHERE acctuniqueid <> '' AND acctuniqueid IS NOT NULL
+              AND radacctid NOT IN (
+                    SELECT MIN(radacctid) FROM radacct
+                     WHERE acctuniqueid <> '' AND acctuniqueid IS NOT NULL
+                     GROUP BY acctuniqueid)"""
+    ).fetchall()
+    if not rows:
+        return
+    with transaction(conn):
+        for row in rows:
+            if row["username"]:
+                conn.execute(
+                    "UPDATE subscribers SET used_bytes = MAX(0, used_bytes - ?) "
+                    "WHERE username = ?",
+                    (int(row["total_bytes"]), row["username"]))
+            conn.execute("DELETE FROM radacct WHERE radacctid = ?",
+                         (row["radacctid"],))
 
 
 def init_db(db_path: str, default_group: str = "default",
@@ -594,6 +630,14 @@ def init_db(db_path: str, default_group: str = "default",
             )
         if "last_attempt_at" not in kick_cols:
             conn.execute("ALTER TABLE kicks ADD COLUMN last_attempt_at TEXT")
+
+        # Snapshot dedupe must run before the unique index can be created on
+        # databases written by older versions (which allowed duplicate
+        # acctuniqueid rows and double-counted their traffic).
+        _dedupe_radacct(conn)
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_radacct_uniqueid "
+            "ON radacct(acctuniqueid) WHERE acctuniqueid <> ''")
 
         with transaction(conn):
             conn.execute(

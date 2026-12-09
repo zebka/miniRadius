@@ -154,7 +154,11 @@ def backup_now(cfg, conn, kind: str = "scheduled", created_by: str = "system") -
         target = cfg.backup_dir / f"radius-{stamp}-{suffix}.db"
         suffix += 1
     conn.execute("VACUUM INTO ?", (str(target),))
-    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    digest_hash = hashlib.sha256()
+    with open(target, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest_hash.update(chunk)
+    digest = digest_hash.hexdigest()
     with db.transaction(conn):
         conn.execute(
             """INSERT INTO backups (name, path, size_bytes, sha256, kind, created_by)
@@ -329,8 +333,15 @@ def start(cfg, gateway=None) -> threading.Thread:
             try:
                 conn = db.get_conn(str(cfg.db_path))
                 run_once(cfg, conn, gateway)
-            except Exception:
+            except Exception as exc:
                 log.exception("worker iteration failed")
+                try:
+                    err_conn = db.get_conn(str(cfg.db_path))
+                    err_conn.execute(
+                        "UPDATE worker_status SET last_error = ? WHERE name = 'kicker'",
+                        (str(exc)[:300],))
+                except Exception:
+                    pass
             if _stop.wait(cfg.worker_interval):
                 break
 

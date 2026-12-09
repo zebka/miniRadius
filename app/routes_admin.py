@@ -960,7 +960,7 @@ def backup_download(req, app, name: str):
                      "WHERE token_hash = ?", (row["token_hash"],))
         db.add_audit(conn, admin["username"], "backup.download", name,
                      {"size": path.stat().st_size}, req.client_ip)
-    return web.file_response(path.read_bytes(), name, "application/x-sqlite3")
+    return web.file_path_response(path, name, "application/x-sqlite3")
 
 
 def backup_restore(req, app):
@@ -970,7 +970,7 @@ def backup_restore(req, app):
     upload = req.file("file")
     if upload is None or not upload.data:
         return pages.redirect_with("/admin/backup", "فایلی انتخاب نشد.", ok=False)
-    if len(upload.data) > app.cfg.max_upload_bytes:
+    if len(upload.data) > app.cfg.restore_max_upload_bytes:
         return pages.redirect_with("/admin/backup", "حجم فایل بیش از حد مجاز است.", ok=False)
     problem = worker.restore_from_bytes(conn, upload.data, app.cfg,
                                         admin["username"], req.client_ip)

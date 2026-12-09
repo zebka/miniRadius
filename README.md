@@ -186,8 +186,8 @@ ones; the table lists every variable the app reads.
 | --- | --- | --- |
 | `PUBLIC_BASE_URL` | `http://localhost:8080` | Public URL, no trailing slash. `https://` makes session cookies `Secure`. |
 | `SITE_ADDRESS` | `localhost` | Host Caddy serves (compose only). |
-| `RADIUS_SECRET` | `testing123` | Shared secret; **required**, container refuses to start when empty. |
-| `NAS_CLIENT_CIDR` | `0.0.0.0/0` | Source CIDR allowed to send RADIUS packets. |
+| `RADIUS_SECRET` | required | Shared secret, minimum 16 characters; known placeholders (`testing123`, the `.env.example` sample, …) are refused at startup. |
+| `NAS_CLIENT_CIDR` | `0.0.0.0/0` | Source CIDR allowed to send RADIUS packets. Malformed entries refuse startup. |
 | `MIKROTIK_IP` | `127.0.0.1` | Router address for Disconnect (CoA). |
 | `COA_PORT` | `3799` | Router's CoA port. |
 | `RADIUS_REQUIRE_MA` | `no` | Require Message-Authenticator; set `yes` after testing with RouterOS ≥ 7.25.2. |
@@ -214,6 +214,7 @@ ones; the table lists every variable the app reads.
 | `PRUNE_DAYS` / `ARCHIVE_DAYS` | `30` / `120` | `radpostauth` retention; closed-session archive age. |
 | `WORKER_INTERVAL` | `30` | Background loop interval, clamped to 30–60 seconds. |
 | `MAX_UPLOAD_MB` | `2` | Import/restore upload limit. |
+| `RESTORE_MAX_UPLOAD_MB` | `512` | Admin backup-restore upload limit (separate from imports, which stay small). |
 | `XLSX_MAX_ENTRIES` / `XLSX_MAX_DECOMPRESSED_MB` / `XLSX_MAX_COMPRESSION_RATIO` | `200` / `32` / `100` | Zip-bomb limits for uploads. |
 | `XLSX_MAX_ROWS` / `XLSX_MAX_COLS` / `XLSX_MAX_CELL_CHARS` | `5000` / `30` / `200` | Upload row/column/cell caps. |
 | `ADMIN_REAUTH_TTL` | `300` | Fresh-password token lifetime for backup downloads, seconds. |
@@ -276,8 +277,8 @@ one.
 
 ## Tests
 
-Unit tests use only the standard library and a temporary database (96 tests at
-the time of writing, about 3 seconds):
+Unit tests use only the standard library and a temporary database (119 tests at
+the time of writing, about 4 seconds):
 
 ```bash
 python -m unittest discover -s tests -t .

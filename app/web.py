@@ -12,6 +12,7 @@ import logging
 import mimetypes
 import os
 import re
+import shutil
 import traceback
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
@@ -90,6 +91,9 @@ class Response:
     content_type: str = "text/html; charset=utf-8"
     headers: list[tuple[str, str]] = field(default_factory=list)
     cookies: list[tuple[str, str, dict]] = field(default_factory=list)
+    # When set, the body is streamed from this file instead of `body`
+    # (backup downloads can be far larger than RAM-safe in-memory bytes).
+    stream_path: Path | None = None
 
     def set_cookie(self, name: str, value: str, **kwargs: Any) -> "Response":
         self.cookies.append((name, value, kwargs))
@@ -121,7 +125,19 @@ def file_response(data: bytes, filename: str, content_type: str | None = None) -
     safe_name = filename.replace('"', "")
     header = f'attachment; filename="{safe_name}"; filename*=UTF-8\'\'{safe_name}'
     return Response(body=data, content_type=ctype,
-                    headers=[("Content-Disposition", header)])
+                    headers=[("Content-Disposition", header),
+                             ("Cache-Control", "private, no-store")])
+
+
+def file_path_response(path: Path, filename: str, content_type: str | None = None) -> Response:
+    """Stream a file from disk instead of loading it into memory."""
+    ctype = content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    safe_name = filename.replace('"', "")
+    header = f'attachment; filename="{safe_name}"; filename*=UTF-8\'\'{safe_name}'
+    return Response(body=b"", content_type=ctype,
+                    headers=[("Content-Disposition", header),
+                             ("Cache-Control", "private, no-store")],
+                    stream_path=Path(path))
 
 
 def parse_cookies(header: str) -> dict[str, str]:
@@ -241,7 +257,13 @@ class App:
     # --------------------------------------------------------------- dispatch
     def dispatch(self, req: Request) -> Response:
         try:
-            parse_form(req, self.cfg.max_upload_bytes)
+            # Backup restore uploads a whole database; every other POST keeps
+            # the small import/form cap.
+            if req.path == "/admin/backup/restore":
+                parse_form(req, max(self.cfg.max_upload_bytes,
+                                    self.cfg.restore_max_upload_bytes))
+            else:
+                parse_form(req, self.cfg.max_upload_bytes)
             cfg = self.cfg
             req.client_ip, req.behind_proxy = security.client_ip(
                 req.peer, req.header("x-forwarded-for"), cfg.trusted_proxies)
@@ -320,7 +342,14 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._fail(400, "bad length")
             return
-        if length > app.cfg.max_upload_bytes:
+        if length < 0:
+            self._fail(400, "bad length")
+            return
+        parsed_path = urlparse(self.path).path
+        limit = app.cfg.max_upload_bytes
+        if parsed_path == "/admin/backup/restore":
+            limit = max(limit, app.cfg.restore_max_upload_bytes)
+        if length > limit:
             self._fail(413, "request too large")
             return
         body = self.rfile.read(length) if length else b""
@@ -345,11 +374,13 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(html(render_error(status, message), status))
 
     def _send(self, resp: Response) -> None:
+        stream = resp.stream_path
         body = b"" if self.command == "HEAD" else resp.body
         try:
+            length = stream.stat().st_size if stream is not None else len(body)
             self.send_response(resp.status)
             self.send_header("Content-Type", resp.content_type)
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(length))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "same-origin")
@@ -366,7 +397,10 @@ class _Handler(BaseHTTPRequestHandler):
             for name, value, opts in resp.cookies:
                 self.send_header("Set-Cookie", _cookie(name, value, opts))
             self.end_headers()
-            if body:
+            if stream is not None and self.command != "HEAD":
+                with open(stream, "rb") as fh:
+                    shutil.copyfileobj(fh, self.wfile, 1024 * 1024)
+            elif body:
                 self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass

@@ -51,7 +51,7 @@ def make_cfg(tmpdir: str | None = None, **env):
         "TRUSTED_PROXIES": "10.0.0.0/8",
         "ADMIN_ALLOWED_CIDRS": "",
         "MIKROTIK_IP": "192.0.2.10",
-        "RADIUS_SECRET": "radius-secret",
+        "RADIUS_SECRET": "radius-secret-for-tests-123",
         "ZARINPAL_MERCHANT": "merchant-1",
         "ZARINPAL_SANDBOX": "1",
         "ADMIN_BOOTSTRAP_PASSWORD": "AdminPass123",

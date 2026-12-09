@@ -56,6 +56,10 @@ class WebFlowTest(unittest.TestCase):
         return resp
 
     def test_healthz(self):
+        # A fresh worker heartbeat is part of readiness now.
+        from app import worker
+
+        worker.heartbeat(self.app.conn)
         resp = self.app.dispatch(make_request("GET", "/healthz"))
         self.assertEqual(resp.status, 200)
         self.assertIn(b"miniradius", resp.body)
