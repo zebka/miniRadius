@@ -102,6 +102,10 @@ _ICONS = {
                '<path d="M15 8l4 4-4 4M19 12H9.5"/>'),
     "plug": ('<path d="M9 3v5M15 3v5M7 8h10v3.5a5 5 0 0 1-10 0z"/>'
              '<path d="M12 16.5V21"/>'),
+    "moon": '<path d="M20 13.5A8.5 8.5 0 1 1 10.5 4a6.8 6.8 0 0 0 9.5 9.5z"/>',
+    "sun": ('<circle cx="12" cy="12" r="3.4"/>'
+            '<path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6'
+            'M5 5l1.8 1.8M17.2 17.2L19 19M19 5l-1.8 1.8M6.8 17.2L5 19"/>'),
 }
 
 
@@ -136,7 +140,12 @@ def _sidebar(tag: str, links: str, csrf: str, logout_action: str,
             f'<span class="bt">miniRadius</span>{tag_html}</div>'
             f'<nav class="snav" aria-label="بخش‌های سامانه">{links}</nav>'
             '<div class="sidefoot">'
-            f'{user_line}{_logout_form(csrf, logout_action)}'
+            f'{user_line}'
+            '<button type="button" class="slink" id="themeBtn" aria-pressed="false" '
+            'aria-label="حالت تیره"><span id="themeIcon">'
+            + _svg(_ICONS["moon"])
+            + '</span><span class="lbl" id="themeLbl">حالت تیره</span></button>'
+            f'{_logout_form(csrf, logout_action)}'
             '<button type="button" class="colbtn" id="colBtn" aria-expanded="true" '
             'aria-controls="sidebar" aria-label="جمع کردن منو">'
             + _svg('<path d="M5 5l6 7-6 7M13 5l6 7-6 7"/>', "ic chev")

@@ -261,11 +261,15 @@ class SidebarShellTest(unittest.TestCase):
         self.assertEqual(page.status, 200)
         self.assertIn(b'id="sidebar"', page.body)
         self.assertIn(b'id="colBtn"', page.body)
+        self.assertIn(b'id="themeBtn"', page.body)
         self.assertIn(b'class="ic chev"', page.body)
         self.assertIn(b'/admin/backup', page.body)
 
     def test_dastkhat_webfonts_are_served(self):
         app = make_app(make_cfg(), gateway=FakeGateway())
+        css = app.dispatch(make_request("GET", "/static/app.css"))
+        self.assertIn(b'[data-theme="dark"]', css.body)
+        self.assertIn(b"prefers-color-scheme: dark", css.body)
         for name in ("Dastkhat-Variable.woff2", "DastkhatFaNum-Variable.woff2"):
             resp = app.dispatch(make_request("GET", f"/static/fonts/{name}"))
             self.assertEqual(resp.status, 200, name)

@@ -37,7 +37,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0e1420;
     --surface: #161e2c;
     --surface-2: #1d2636;
@@ -55,6 +55,24 @@
   }
 }
 
+/* Manual override from the sidebar theme toggle (persisted in localStorage). */
+:root[data-theme="dark"] {
+  --bg: #0e1420;
+  --surface: #161e2c;
+  --surface-2: #1d2636;
+  --text: #e8eef8;
+  --muted: #9aa8bc;
+  --line: #2a3546;
+  --brand: #5b9dff;
+  --brand-ink: #081020;
+  --ok: #6ee7b7;
+  --ok-bg: #10341f;
+  --err: #ff9d94;
+  --err-bg: #3a1512;
+  --warn: #ffd08a;
+  --warn-bg: #33260c;
+}
+
 * { box-sizing: border-box; }
 
 html { -webkit-text-size-adjust: 100%; }
@@ -65,7 +83,7 @@ body {
   color: var(--text);
   font-family: 'Dastkhat', 'Dastkhat FaNum', Vazirmatn, "Segoe UI", Tahoma, sans-serif;
   font-size: 15.5px;
-  line-height: 1.85;
+  line-height: 1.75;
 }
 
 /* Interaction affordances (base layer, once): pointer cursor on controls,
@@ -125,6 +143,7 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; di
 .snav { display: flex; flex-direction: column; gap: .15rem; }
 .sidebrand .logo { width: 27px; height: 27px; }
 button.slink { width: 100%; background: none; border: 0; font: inherit; text-align: right; }
+#themeIcon { display: inline-flex; }
 .ic { width: 21px; height: 21px; flex: 0 0 auto; }
 .slink {
   display: flex; align-items: center; gap: .6rem; position: relative;
@@ -213,14 +232,14 @@ button.slink { width: 100%; background: none; border: 0; font: inherit; text-ali
 .progress.tone-err > span { background: var(--err); }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: .7rem; }
 .stat { background: var(--surface-2); border-radius: 10px; padding: .55rem .7rem; }
-.stat .label { color: var(--muted); font-size: .78rem; display: block; }
-.stat .value { font-weight: 700; font-family: 'Dastkhat FaNum', 'Dastkhat', Vazirmatn, Tahoma, sans-serif; }
+.stat .label { color: var(--muted); font-size: .78rem; display: block; line-height: 1.5; }
+.stat .value { font-weight: 700; line-height: 1.35; font-family: 'Dastkhat FaNum', 'Dastkhat', Vazirmatn, Tahoma, sans-serif; }
 /* Admin dashboard strip: stats as one divided ledger row, not 8 equal cards. */
 .container > .stats {
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   grid-template-columns: repeat(4, 1fr); gap: 0; overflow: hidden; padding: 0;
 }
-.container > .stats .stat { background: transparent; border-radius: 0; padding: .8rem 1rem; border-inline-start: 1px solid var(--line); }
+.container > .stats .stat { background: transparent; border-radius: 0; padding: .6rem .9rem; border-inline-start: 1px solid var(--line); }
 .container > .stats .stat:nth-child(4n+1) { border-inline-start: 0; }
 .container > .stats .stat:nth-child(n+5) { border-top: 1px solid var(--line); }
 .container > .stats .value { font-weight: 800; font-size: 1.12rem; }
@@ -355,4 +374,6 @@ pre.log {
 
 @media (max-width: 640px) {
   th, td { padding: .45rem .5rem; }
+  .card { padding: .8rem .9rem; }
+  .container { gap: .8rem; }
 }
